@@ -1,0 +1,104 @@
+{
+ "name": "offline fictional replay fixtures (SIM tokens, invented for testing \u2014 not real market data)",
+ "snapshots": [
+  {
+   "freeze_authority_revoked": true,
+   "holders": 2400,
+   "liquidity_usd": 150000,
+   "mint_authority_revoked": true,
+   "price_usd": 0.001,
+   "timestamp": "2026-12-26T10:00:00Z",
+   "token": "SIM-ALPHA",
+   "top10_holder_pct": 18,
+   "volume_1h_usd": 30000
+  },
+  {
+   "freeze_authority_revoked": false,
+   "holders": 180,
+   "liquidity_usd": 8000,
+   "mint_authority_revoked": false,
+   "price_usd": 0.0002,
+   "timestamp": "2026-12-26T10:00:00Z",
+   "token": "SIM-BETA",
+   "top10_holder_pct": 62,
+   "volume_1h_usd": 20000
+  },
+  {
+   "freeze_authority_revoked": true,
+   "holders": 800,
+   "liquidity_usd": 60000,
+   "mint_authority_revoked": true,
+   "price_usd": 0.005,
+   "timestamp": "2026-12-26T10:00:00Z",
+   "token": "SIM-GAMMA",
+   "top10_holder_pct": 50,
+   "volume_1h_usd": 9000
+  },
+  {
+   "freeze_authority_revoked": true,
+   "holders": 2600,
+   "liquidity_usd": 170000,
+   "mint_authority_revoked": true,
+   "price_usd": 0.0013,
+   "timestamp": "2026-12-26T11:00:00Z",
+   "token": "SIM-ALPHA",
+   "top10_holder_pct": 17,
+   "volume_1h_usd": 45000
+  },
+  {
+   "freeze_authority_revoked": false,
+   "holders": 170,
+   "liquidity_usd": 5000,
+   "mint_authority_revoked": false,
+   "price_usd": 0.00012,
+   "timestamp": "2026-12-26T11:00:00Z",
+   "token": "SIM-BETA",
+   "top10_holder_pct": 65,
+   "volume_1h_usd": 15000
+  },
+  {
+   "freeze_authority_revoked": true,
+   "holders": 820,
+   "liquidity_usd": 55000,
+   "mint_authority_revoked": true,
+   "price_usd": 0.0042,
+   "timestamp": "2026-12-26T11:00:00Z",
+   "token": "SIM-GAMMA",
+   "top10_holder_pct": 50,
+   "volume_1h_usd": 6000
+  },
+  {
+   "freeze_authority_revoked": true,
+   "holders": 2500,
+   "liquidity_usd": 90000,
+   "mint_authority_revoked": true,
+   "price_usd": 0.0009,
+   "timestamp": "2026-12-26T12:00:00Z",
+   "token": "SIM-ALPHA",
+   "top10_holder_pct": 22,
+   "volume_1h_usd": 80000
+  },
+  {
+   "freeze_authority_revoked": true,
+   "holders": 1100,
+   "liquidity_usd": 80000,
+   "mint_authority_revoked": true,
+   "price_usd": 0.006,
+   "timestamp": "2026-12-26T12:00:00Z",
+   "token": "SIM-GAMMA",
+   "top10_holder_pct": 24,
+   "volume_1h_usd": 20000
+  },
+  {
+   "freeze_authority_revoked": false,
+   "holders": 0,
+   "liquidity_usd": -5,
+   "mint_authority_revoked": false,
+   "price_usd": 0,
+   "timestamp": "2026-12-26T12:00:00Z",
+   "token": "SIM-BROKEN",
+   "top10_holder_pct": 150,
+   "volume_1h_usd": 0
+  }
+ ]
+}

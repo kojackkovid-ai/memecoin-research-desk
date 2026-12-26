@@ -1,0 +1,66 @@
+{
+  "simulated": true,
+  "warning": "PAPER ONLY \u2014 virtual funds, real prices, no real orders.",
+  "created_at": "2026-12-26T21:56:50.496596+00:00",
+  "cycles": 9,
+  "watch_tokens": [
+    "DtcicPCKTKeAh7TDEzTym3hXeoHAoMiBdYJhMYxZpump",
+    "FeMbDoX7R1Psc4GEcvJdsbNbZA3bfztcyDCatJVJpump",
+    "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4",
+    "aqQRs3UJmHs7ktoLo46HZAzvG9P3oCoZ41nENqFbory",
+    "EpFTb2XcGiMyGLykZ9VYmyPWz2AHEwAggqSbwJpypump"
+  ],
+  "last_prices": {
+    "DtcicPCKTKeAh7TDEzTym3hXeoHAoMiBdYJhMYxZpump": 0.003679,
+    "FeMbDoX7R1Psc4GEcvJdsbNbZA3bfztcyDCatJVJpump": 0.0006703,
+    "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4": 0.002217,
+    "aqQRs3UJmHs7ktoLo46HZAzvG9P3oCoZ41nENqFbory": 1.55,
+    "EpFTb2XcGiMyGLykZ9VYmyPWz2AHEwAggqSbwJpypump": 0.0009865
+  },
+  "symbols": {
+    "DtcicPCKTKeAh7TDEzTym3hXeoHAoMiBdYJhMYxZpump": "CBUCKS (DtcicP\u2026)",
+    "FeMbDoX7R1Psc4GEcvJdsbNbZA3bfztcyDCatJVJpump": "three (FeMbDo\u2026)",
+    "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4": "ZOGE (61ZExs\u2026)",
+    "aqQRs3UJmHs7ktoLo46HZAzvG9P3oCoZ41nENqFbory": "PIE (aqQRs3\u2026)",
+    "EpFTb2XcGiMyGLykZ9VYmyPWz2AHEwAggqSbwJpypump": "Imagine (EpFTb2\u2026)"
+  },
+  "ledgers": {
+    "Astra analyst": {
+      "model": "Astra analyst",
+      "cash": 80.0,
+      "start": 100.0,
+      "positions": {
+        "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4": {
+          "qty": 8987.912050126433,
+          "cost": 20.0,
+          "entry_price": 0.002217
+        }
+      },
+      "trades": [
+        {
+          "ts": "2026-12-26T22:26:57.523590+00:00",
+          "model": "Astra analyst",
+          "action": "PAPER BUY (simulated)",
+          "token": "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4",
+          "notional_usd": 20.0,
+          "fee_usd": 0.05,
+          "slippage_pct": 0.119,
+          "price_usd": 0.002217,
+          "qty": 8987.912050126433
+        }
+      ],
+      "peak": 100.0,
+      "max_drawdown": 0.0007379898486969693
+    },
+    "Grok reviewer": {
+      "model": "Grok reviewer",
+      "cash": 100.0,
+      "start": 100.0,
+      "positions": {},
+      "trades": [],
+      "peak": 100.0,
+      "max_drawdown": 0.0
+    }
+  },
+  "last_cycle_at": "2026-12-26T22:26:57.523590+00:00"
+}

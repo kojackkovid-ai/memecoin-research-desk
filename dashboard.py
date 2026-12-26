@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Local dashboard: Paper tab + Live Read-Only tab. Run: python3 dashboard.py"""
+import html, json, os, threading, time
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from desk import run_replay
+from live import live_report
+
+def paper_html() -> str:
+    r = run_replay(); cards = ""
+    for name, d in r["ledgers"].items():
+        s = d["summary"]
+        rows = "".join(f"<tr><td>{html.escape(str(t.get('ts','')))}</td><td>{html.escape(t['action'])}</td>"
+                       f"<td>{html.escape(t['token'])}</td><td>{t.get('pnl_usd','')}</td></tr>" for t in d["trades"])
+        cards += (f"<section><h2>{html.escape(name)} (separate virtual ledger)</h2>"
+                  f"<p>Start ${s['start_usd']} · Equity ${s['equity_usd']} · Hypothetical P&amp;L ${s['hypothetical_pnl_usd']} · "
+                  f"Closed {s['closed_trades']} (W{s['wins']}/L{s['losses']}) · Max drawdown {s['max_drawdown_pct']}%</p>"
+                  f"<table><tr><th>Time</th><th>Action</th><th>Token</th><th>P&amp;L $</th></tr>{rows}</table></section>")
+    log_rows = ""
+    for row in r["log"]:
+        if "rejected" in row:
+            log_rows += f"<tr><td>{row['ts']}</td><td>{html.escape(row['token'])}</td><td colspan=3>REJECTED: {html.escape(', '.join(row['rejected']))}</td></tr>"
+        else:
+            a = row["assessments"]
+            log_rows += (f"<tr><td>{row['ts']}</td><td>{html.escape(row['token'])}</td>"
+                         f"<td>Astra {a[0]['score']} ({html.escape(a[0]['mode'])})</td>"
+                         f"<td>Grok {a[1]['score']} ({html.escape(a[1]['mode'])})</td>"
+                         f"<td>{'agree' if row['models_agree'] else 'DISAGREE'}</td></tr>")
+    return (paper_live_html()+f"<p class=warn><strong>PAPER ONLY.</strong> $100 virtual per model. No wallet, no real orders.</p>"
+            f"{cards}<h2>Research log</h2><table><tr><th>Time</th><th>Token</th><th>Astra</th><th>Grok</th>"
+            f"<th>Agreement</th></tr>{log_rows}</table>")
+
+def paper_live_html() -> str:
+    try:
+        st=json.loads((Path(__file__).parent/"output"/"paper_live_state.json").read_text())
+    except Exception:
+        return "<h2>Live paper trades (real prices, virtual $)</h2><p>No cycle yet — first runs on startup.</p>"
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min, trades only at score &gt;=65, exits &lt;45. Page auto-refreshes.</p>"
+    for name,l in (st.get("ledgers") or {}).items():
+        pos=l.get("positions") or {}
+        rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"
+        out+=f"<section><h3>{html.escape(name)}</h3><p>Cash ${l.get('cash','')} · open {len(pos)}</p><table><tr><th>Token</th><th>Qty</th><th>Entry</th></tr>{rows}</table></section>"
+    return out
+
+def live_html() -> str:
+    r = live_report()
+    out = ("<p class=warn2><strong>LIVE READ-ONLY.</strong> Public data only. This app cannot sign, send, "
+           "swap, or trade — there is no private-key field anywhere. Never enter a seed phrase/private key.</p>")
+    w = r["wallet"] or {}
+    if "sol_balance" in w:
+        holds = "".join(f"<tr><td>{html.escape(h['mint'])}</td><td>{h['amount']}</td></tr>"
+                        for h in w["token_holdings"]) or "<tr><td colspan=2>none</td></tr>"
+        out += (f"<h2>Wallet (public address)</h2><p>{html.escape(w['public_address'])}<br>"
+                f"SOL: {w['sol_balance']} · source {html.escape(w['source'])} · {html.escape(w['fetched_at'])}</p>"
+                f"<table><tr><th>Mint</th><th>Amount</th></tr>{holds}</table>")
+    else:
+        out += f"<p>{html.escape(w.get('status',''))} Copy config.example.json to config.json and paste a PUBLIC address.</p>"
+    for m in r["markets"]:
+        s, a = m["snapshot"], m["assessments"]
+        out += (f"<h3>{html.escape(s['token'])}</h3><p>${s['price_usd']} · liquidity ${s['liquidity_usd']:,.0f} · "
+                f"vol1h ${s['volume_1h_usd']:,.0f}<br><small>{html.escape(s['source'])}</small><br>"
+                f"Astra {a[0]['score']} · Grok {a[1]['score']} · {'agree' if m['models_agree'] else 'DISAGREE'} "
+                f"(research score only, no action taken)</p>")
+    if r["errors"]:
+        out += "<p>Errors: " + html.escape("; ".join(r["errors"])) + "</p>"
+    return out
+
+def page(tab: str) -> bytes:
+    body = live_html() if tab == "live" else paper_html()
+    return f"""<!doctype html><html><head><meta charset=utf-8><meta http-equiv="refresh" content="60"><title>Memecoin Research Desk</title>
+<style>body{{font-family:system-ui;margin:2rem;background:#111;color:#eee}}table{{border-collapse:collapse}}
+td,th{{border:1px solid #444;padding:4px 8px}}.warn{{background:#7a1f1f;padding:1rem;border-radius:8px}}
+.warn2{{background:#1f4d7a;padding:1rem;border-radius:8px}}nav a{{color:#8cf;margin-right:1rem;font-size:1.1rem}}
+nav a.on{{font-weight:bold;text-decoration:none;color:#fff}}</style></head>
+<body><h1>Memecoin Dual-Model Research Desk</h1>
+<nav><a href="/" class="{'on' if tab!='live' else ''}">📄 Paper (simulation)</a>
+<a href="/?tab=live" class="{'on' if tab=='live' else ''}">👁 Live Read-Only (public wallet)</a></nav>
+<p>Scores are a descriptive rubric, not a probability of profit. Educational, not financial advice.</p>
+{body}</body></html>""".encode()
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/report.json"):
+            body, ct = json.dumps(run_replay(), indent=2).encode(), "application/json"
+        elif self.path.startswith("/live.json"):
+            body, ct = json.dumps(live_report(), indent=2).encode(), "application/json"
+        else:
+            body, ct = page("live" if "tab=live" in self.path else "paper"), "text/html"
+        self.send_response(200); self.send_header("Content-Type", ct); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+
+def _paper_loop():
+    import paper_live
+    while True:
+        try: paper_live.main()
+        except Exception as e: print("paper cycle error", type(e).__name__, e)
+        time.sleep(int(os.environ.get("PAPER_CYCLE_SECS", "300")))
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8765"))
+    if os.environ.get("PAPER_LIVE", "1") == "1":
+        threading.Thread(target=_paper_loop, daemon=True).start()
+    print(f"Desk on 0.0.0.0:{port} paper cycle every {os.environ.get('PAPER_CYCLE_SECS','300')}s")
+    HTTPServer(("0.0.0.0", port), H).serve_forever()

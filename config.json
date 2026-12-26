@@ -1,0 +1,11 @@
+{
+  "public_address": "C6wjUbgVyHjxLHoZGk6wqvszDi4K9j34gs6ykDeTHtju",
+  "rpc_url": "https://api.mainnet-beta.solana.com",
+  "watch_tokens": [
+    "DtcicPCKTKeAh7TDEzTym3hXeoHAoMiBdYJhMYxZpump",
+    "FeMbDoX7R1Psc4GEcvJdsbNbZA3bfztcyDCatJVJpump",
+    "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4",
+    "aqQRs3UJmHs7ktoLo46HZAzvG9P3oCoZ41nENqFbory",
+    "EpFTb2XcGiMyGLykZ9VYmyPWz2AHEwAggqSbwJpypump"
+  ]
+}

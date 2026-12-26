@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: memecoin-research-desk
+    runtime: python
+    plan: free
+    buildCommand: "true"
+    startCommand: python3 dashboard.py
+    envVars:
+      - key: PAPER_LIVE
+        value: "1"
+      - key: PAPER_CYCLE_SECS
+        value: "300"
+      - key: PYTHON_VERSION
+        value: "3.12.7"
