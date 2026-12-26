@@ -2,7 +2,7 @@ import sys, unittest
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from desk import Snapshot, rubric, AstraAdapter, GrokAdapter, PaperLedger, run_replay
+from desk import Snapshot, rubric, AstraAdapter, GrokAdapter, PaperLedger, run_replay, decision_for, ENTRY_SCORE, EXIT_SCORE
 
 def snap(**kw):
     base = dict(token="SIM-X", timestamp="2026-12-26T10:00:00Z", price_usd=0.001,
@@ -13,10 +13,23 @@ def snap(**kw):
 class TestDesk(unittest.TestCase):
     def test_rubric_bounds(self):
         score, reasons, missing = rubric(snap())
-        self.assertTrue(0 <= score <= 100); self.assertGreaterEqual(score, 65)
+        self.assertTrue(0 <= score <= 100); self.assertGreaterEqual(score, ENTRY_SCORE)
         bad, _, miss = rubric(snap(liquidity_usd=100, holders=10, top10_holder_pct=90,
                                    mint_authority_revoked=False, freeze_authority_revoked=False))
-        self.assertLess(bad, 45); self.assertTrue(miss)
+        self.assertLess(bad, EXIT_SCORE); self.assertTrue(miss)
+    def test_thresholds_50_entry_40_exit(self):
+        self.assertEqual((ENTRY_SCORE, EXIT_SCORE), (50, 40))
+        self.assertEqual(decision_for(50), "paper-enter")
+        self.assertEqual(decision_for(49), "watch")
+        self.assertEqual(decision_for(40), "watch")
+        self.assertEqual(decision_for(39), "paper-exit/watch")
+        # score exactly 50: liq>=100k(25)+mint(12)+freeze(13), rest zero
+        a = AstraAdapter().assess(snap(volume_1h_usd=100, holders=0, top10_holder_pct=100))
+        self.assertEqual(a["score"], 50); self.assertEqual(a["decision"], "paper-enter")
+        # score 45: liq(25)+volume band(20), no authority -> watch, NOT exit (was exit <45 boundary zone)
+        a45 = AstraAdapter().assess(snap(holders=0, top10_holder_pct=100,
+                                         mint_authority_revoked=False, freeze_authority_revoked=False))
+        self.assertEqual(a45["score"], 45); self.assertEqual(a45["decision"], "watch")
     def test_validation_rejects_bad_and_stale(self):
         now = datetime(2026,12,26,10,0,tzinfo=timezone.utc)
         self.assertTrue(snap(price_usd=0).validate(now))

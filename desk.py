@@ -13,6 +13,11 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 FEE_RATE = 0.0025          # hypothetical 0.25% per paper fill
 MAX_STALE_SECONDS = 3600   # reject snapshots older than this vs replay clock
+ENTRY_SCORE = 50           # paper-enter at score >= 50 (lowered from 65, Dec 26 2026)
+EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
+
+def decision_for(score: int) -> str:
+    return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
 
 @dataclass
 class Snapshot:
@@ -72,7 +77,7 @@ class MockAdapter:
         return {"model": self.name, "mode": "MOCK (simulated, no API call)",
                 "score": score, "reasons": reasons, "missing_or_risk": missing,
                 "uncertainty": "high — rubric only, not a probability of profit",
-                "decision": "paper-enter" if score >= 65 else ("paper-exit/watch" if score < 45 else "watch")}
+                "decision": decision_for(score)}
 
 class AstraAdapter(MockAdapter):
     name = "Astra analyst"; bias = 0
@@ -104,7 +109,7 @@ def _remote_assess(name, url, key, s, model="default"):
         return {"model": name, "mode": "API", "score": score,
                 "reasons": parsed.get("reasons",[]), "missing_or_risk": parsed.get("missing_or_risk",[]),
                 "uncertainty": "model output, not a probability of profit",
-                "decision": "paper-enter" if score>=65 else ("paper-exit/watch" if score<45 else "watch")}
+                "decision": decision_for(score)}
     except Exception as e:
         out = MockAdapter().assess(s); out["model"]=name
         out["mode"]=f"MOCK fallback (API failed: {type(e).__name__})"; return out

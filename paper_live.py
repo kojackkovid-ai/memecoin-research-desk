@@ -5,8 +5,8 @@ Polls watch tokens + DexScreener trending (boosted) Solana tokens, enriches
 snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 (public RPC allowlist in live.py), scores with Astra/Grok adapters, and takes
 PAPER entries/exits per existing desk rules:
-  score >= 65 -> paper-enter (20% of cash, 0.25% fee + slippage)
-  score <  45 -> paper-exit/watch
+  score >= 50 -> paper-enter (20% of cash, 0.25% fee + slippage)
+  score <  40 -> paper-exit/watch
 Separate persistent $100 virtual ledger per model. No wallet, no keys, no
 signing, no real orders — ever. State: output/paper_live_state.json
 Append-only log: output/paper_live_log.jsonl

@@ -41,6 +41,12 @@ class TestPaperLive(unittest.TestCase):
         self.assertEqual(len(sells), 2)
         for s in sells: self.assertIn("pnl_usd", s)
         self.assertEqual(e["ledgers"]["Astra analyst"]["open_positions"], [])
+    def test_mid_score_50_enters_astra_only(self):
+        # Astra 25(liq)+12(mint)+13(freeze)=50 -> enter at new threshold; Grok 43 -> watch
+        e = self.cycle(snap(liq=200_000, vol=100, top10=100))
+        self.assertEqual(len(e["actions"]), 1)
+        self.assertEqual(e["actions"][0]["model"], "Astra analyst")
+        self.assertIn("PAPER BUY", e["actions"][0]["action"])
     def test_low_score_no_entry(self):
         e = self.cycle(snap(liq=60_000, vol=100, top10=100, mint_rev=False, freeze_rev=False))
         self.assertEqual(e["actions"], [])
