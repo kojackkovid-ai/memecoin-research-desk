@@ -65,7 +65,9 @@ Dashboard now has two tabs: **Paper** and **Live Read-Only**.
 boosted/trending Solana tokens (adds liquid >$50k newcomers, max 12 watch),
 enriches with read-only on-chain mint/freeze authority + top-10 concentration,
 scores Astra/Grok, paper-enters at score >=50 (20% of cash, 0.25% fee +
-slippage), paper-exits below 40. Persistent separate $100 virtual ledger per
+slippage), paper-exits below 40, take-profit paper-sells at +50% vs entry
+and stop-loss at -30% (configurable: `take_profit_pct`/`stop_loss_pct` in
+`config.json`). Realized P&L is recorded on every close and summed per ledger. Persistent separate $100 virtual ledger per
 model in `output/paper_live_state.json`; append-only `output/paper_live_log.jsonl`.
 Real prices, virtual money only — no wallet/keys/signing/orders.
 Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`

@@ -63,6 +63,56 @@ class TestPaperLive(unittest.TestCase):
         lines = self.log.read_text().strip().splitlines()
         self.assertEqual(len(lines), 2)
         self.assertTrue(all(json.loads(l)["simulated"] for l in lines))
+    def test_take_profit_closes_at_plus_50_with_realized_pnl(self):
+        self.cycle(snap())                       # enter both at $1.00
+        e = self.cycle(snap(price=1.49))         # +49%: still open, no re-buy
+        self.assertEqual(e["actions"], [])
+        e = self.cycle(snap(price=1.50))         # exactly +50%: TP close, no same-cycle re-buy
+        sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
+        self.assertEqual(len(e["actions"]), 2); self.assertEqual(len(sells), 2)
+        for s in sells:
+            self.assertIn("take-profit", s["exit_reason"])
+            self.assertEqual(s["return_pct"], 50.0)
+            self.assertGreater(s["realized_pnl_usd"], 0)
+            self.assertEqual(s["realized_pnl_usd"], s["pnl_usd"])
+        for name in ("Astra analyst", "Grok reviewer"):
+            led = e["ledgers"][name]
+            self.assertEqual(led["open_positions"], [])
+            self.assertEqual(led["closed_trades"], 1)
+            self.assertGreater(led["realized_pnl_usd"], 0)
+            self.assertEqual(led["wins"], 1)
+    def test_stop_loss_closes_at_minus_30_with_realized_loss(self):
+        self.cycle(snap())
+        e = self.cycle(snap(price=0.71))         # -29%: still open
+        self.assertEqual(e["actions"], [])
+        e = self.cycle(snap(price=0.70))         # exactly -30%: SL close
+        sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
+        self.assertEqual(len(sells), 2)
+        for s in sells:
+            self.assertIn("stop-loss", s["exit_reason"])
+            self.assertEqual(s["return_pct"], -30.0)
+            self.assertLess(s["realized_pnl_usd"], 0)
+        self.assertLess(e["ledgers"]["Astra analyst"]["realized_pnl_usd"], 0)
+        self.assertEqual(e["ledgers"]["Astra analyst"]["losses"], 1)
+    def test_tp_sl_configurable(self):
+        self.cfg["take_profit_pct"] = 10; self.cfg["stop_loss_pct"] = 5
+        self.cycle(snap())
+        e = self.cycle(snap(price=1.10))         # +10% hits custom TP (not default 50)
+        sells = [a for a in e["actions"] if "take-profit" in a.get("exit_reason", "")]
+        self.assertEqual(len(sells), 2)
+        st = json.loads(self.state.read_text())
+        self.assertEqual(st["ledgers"]["Astra analyst"]["take_profit_pct"], 10)
+        self.assertEqual(st["ledgers"]["Astra analyst"]["stop_loss_pct"], 5)
+    def test_realized_pnl_sums_across_closes(self):
+        self.cycle(snap()); self.cycle(snap(price=1.50))   # TP win
+        self.cycle(snap(price=1.50))                        # re-enter next cycle at 1.50
+        e = self.cycle(snap(price=1.04))                    # ~-30.7% from 1.50 -> SL loss
+        led = e["ledgers"]["Astra analyst"]
+        self.assertEqual(led["closed_trades"], 2)
+        st = json.loads(self.state.read_text())
+        closed = [t for t in st["ledgers"]["Astra analyst"]["trades"] if "pnl_usd" in t]
+        self.assertAlmostEqual(led["realized_pnl_usd"],
+                               round(sum(t["realized_pnl_usd"] for t in closed), 2))
     def test_no_real_trading_surface(self):
         src = (Path(__file__).parent.parent / "paper_live.py").read_text()
         for banned in ("sendTransaction", "Keypair", "private_key", "seed_phrase", "jupiter"):

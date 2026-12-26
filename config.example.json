@@ -1,1 +1,7 @@
-{"public_address":"","rpc_url":"https://api.mainnet-beta.solana.com","watch_tokens":[]}
+{
+  "public_address": "",
+  "rpc_url": "https://api.mainnet-beta.solana.com",
+  "watch_tokens": [],
+  "take_profit_pct": 50,
+  "stop_loss_pct": 30
+}

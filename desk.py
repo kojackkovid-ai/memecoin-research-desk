@@ -15,6 +15,8 @@ FEE_RATE = 0.0025          # hypothetical 0.25% per paper fill
 MAX_STALE_SECONDS = 3600   # reject snapshots older than this vs replay clock
 ENTRY_SCORE = 50           # paper-enter at score >= 50 (lowered from 65, Dec 26 2026)
 EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
+TAKE_PROFIT_PCT = 50.0     # paper-sell at >= +50% vs entry price (configurable)
+STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
 
 def decision_for(score: int) -> str:
     return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
@@ -116,8 +118,12 @@ def _remote_assess(name, url, key, s, model="default"):
 
 class PaperLedger:
     """Separate virtual ledger per model. $100 start, fees + slippage modeled."""
-    def __init__(self, model: str, start: float = 100.0):
+    def __init__(self, model: str, start: float = 100.0,
+                 take_profit_pct: float = TAKE_PROFIT_PCT,
+                 stop_loss_pct: float = STOP_LOSS_PCT):
         self.model, self.cash, self.start = model, start, start
+        self.take_profit_pct = float(take_profit_pct)
+        self.stop_loss_pct = float(stop_loss_pct)
         self.positions: dict[str, dict] = {}; self.trades: list[dict] = []
         self.peak = start; self.max_drawdown = 0.0
     def _slippage(self, s: Snapshot, notional: float) -> float:
@@ -139,10 +145,30 @@ class PaperLedger:
         slip = self._slippage(s, p["qty"] * s.price_usd)
         gross = p["qty"] * s.price_usd * (1 - slip); fee = gross * FEE_RATE
         proceeds = gross - fee; self.cash += proceeds
+        realized = round(proceeds - p["cost"], 2)
         self.trades.append({"ts":ts,"model":self.model,"action":f"PAPER SELL (simulated, {why})",
             "token":s.token,"proceeds_usd":round(proceeds,2),"fee_usd":round(fee,4),
             "slippage_pct":round(slip*100,3),"price_usd":s.price_usd,
-            "pnl_usd":round(proceeds - p["cost"],2)})
+            "entry_price_usd":p["entry_price"],"cost_usd":round(p["cost"],2),
+            "exit_reason":why,
+            "return_pct":round((s.price_usd / p["entry_price"] - 1) * 100, 2) if p["entry_price"] else None,
+            "pnl_usd":realized,"realized_pnl_usd":realized})
+    def check_take_profit_stop_loss(self, s: Snapshot, ts: str) -> bool:
+        """Paper-close if price hit TP/SL vs entry. Returns True if closed.
+
+        Checked before score entry/exit so a TP/SL close is never instantly
+        re-bought in the same cycle. Realized P&L lands in the sell trade.
+        """
+        p = self.positions.get(s.token)
+        if not p or not p.get("entry_price"): return False
+        change_pct = (s.price_usd / p["entry_price"] - 1) * 100
+        if change_pct >= self.take_profit_pct:
+            self.exit(s, ts, f"take-profit +{self.take_profit_pct:g}% hit ({change_pct:+.1f}%)")
+            return True
+        if change_pct <= -self.stop_loss_pct:
+            self.exit(s, ts, f"stop-loss -{self.stop_loss_pct:g}% hit ({change_pct:+.1f}%)")
+            return True
+        return False
     def equity(self, prices: dict) -> float:
         return self.cash + sum(p["qty"]*prices.get(t, p["entry_price"]) for t,p in self.positions.items())
     def summary(self, prices: dict) -> dict:
@@ -150,6 +176,8 @@ class PaperLedger:
         return {"model":self.model,"simulated":True,"start_usd":self.start,
             "cash_usd":round(self.cash,2),"equity_usd":round(eq,2),
             "hypothetical_pnl_usd":round(eq-self.start,2),
+            "realized_pnl_usd":round(sum(t["pnl_usd"] for t in closed),2),
+            "take_profit_pct":self.take_profit_pct,"stop_loss_pct":self.stop_loss_pct,
             "closed_trades":len(closed),
             "wins":sum(1 for t in closed if t["pnl_usd"]>0),
             "losses":sum(1 for t in closed if t["pnl_usd"]<=0),

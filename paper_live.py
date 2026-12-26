@@ -7,6 +7,9 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 PAPER entries/exits per existing desk rules:
   score >= 50 -> paper-enter (20% of cash, 0.25% fee + slippage)
   score <  40 -> paper-exit/watch
+  price >= entry +50% -> take-profit paper-sell (config: take_profit_pct)
+  price <= entry -30% -> stop-loss paper-sell (config: stop_loss_pct)
+TP/SL checked before score rules; realized P&L recorded on every close.
 Separate persistent $100 virtual ledger per model. No wallet, no keys, no
 signing, no real orders — ever. State: output/paper_live_state.json
 Append-only log: output/paper_live_log.jsonl
@@ -15,7 +18,8 @@ from __future__ import annotations
 import fcntl, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from desk import Snapshot, AstraAdapter, GrokAdapter, PaperLedger
+from desk import (Snapshot, AstraAdapter, GrokAdapter, PaperLedger,
+                  TAKE_PROFIT_PCT, STOP_LOSS_PCT)
 import live as live_mod
 from live import fetch_market_snapshot, load_config, rpc_read, _get_json, validate_public_address
 
@@ -70,10 +74,13 @@ def trending_mints(opener=None) -> list[str]:
 def ledger_to_dict(led: PaperLedger) -> dict:
     return {"model": led.model, "cash": led.cash, "start": led.start,
             "positions": led.positions, "trades": led.trades,
-            "peak": led.peak, "max_drawdown": led.max_drawdown}
+            "peak": led.peak, "max_drawdown": led.max_drawdown,
+            "take_profit_pct": led.take_profit_pct, "stop_loss_pct": led.stop_loss_pct}
 
 def ledger_from_dict(d: dict) -> PaperLedger:
-    led = PaperLedger(d["model"], d.get("start", 100.0))
+    led = PaperLedger(d["model"], d.get("start", 100.0),
+                      take_profit_pct=d.get("take_profit_pct", TAKE_PROFIT_PCT),
+                      stop_loss_pct=d.get("stop_loss_pct", STOP_LOSS_PCT))
     led.cash, led.positions, led.trades = d["cash"], d.get("positions", {}), d.get("trades", [])
     led.peak, led.max_drawdown = d.get("peak", led.start), d.get("max_drawdown", 0.0)
     return led
@@ -111,8 +118,12 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
         except Exception as e:
             errors.append(f"trending {mint[:8]}: {type(e).__name__}")
     adapters = [AstraAdapter(), GrokAdapter()]
+    tp = float(cfg.get("take_profit_pct", TAKE_PROFIT_PCT))
+    sl = float(cfg.get("stop_loss_pct", STOP_LOSS_PCT))
     ledgers = {n: ledger_from_dict(d) for n, d in state["ledgers"].items()}
     for a in adapters: ledgers.setdefault(a.name, PaperLedger(a.name))
+    for led in ledgers.values():  # config wins, so thresholds stay tunable live
+        led.take_profit_pct, led.stop_loss_pct = tp, sl
     now = datetime.now(timezone.utc).isoformat()
     rows, actions = [], []
     for mint in watch:
@@ -129,8 +140,10 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             assessments = [a.assess(snap) for a in adapters]
             for a, assessment in zip(adapters, assessments):
                 led = ledgers[a.name]; before = len(led.trades)
-                if assessment["decision"] == "paper-enter": led.enter(snap, now)
-                elif assessment["decision"] == "paper-exit/watch": led.exit(snap, now, "score dropped")
+                # TP/SL first: a close here must not be re-bought this cycle
+                if not led.check_take_profit_stop_loss(snap, now):
+                    if assessment["decision"] == "paper-enter": led.enter(snap, now)
+                    elif assessment["decision"] == "paper-exit/watch": led.exit(snap, now, "score dropped")
                 if len(led.trades) > before:
                     actions.append({**led.trades[-1], "symbol": symbol})
                 eq = led.equity(state["last_prices"]); led.peak = max(led.peak, eq)
@@ -173,7 +186,8 @@ def main():
     if not e["actions"]: print("No paper entries/exits this cycle.")
     for n, s in e["ledgers"].items():
         print(f"{n}: equity ${s['equity_usd']} cash ${s['cash_usd']} open {s['open_positions']} "
-              f"closed {s['closed_trades']} W{s['wins']}/L{s['losses']} maxDD {s['max_drawdown_pct']}%")
+              f"closed {s['closed_trades']} W{s['wins']}/L{s['losses']} "
+              f"realized P&L ${s['realized_pnl_usd']} maxDD {s['max_drawdown_pct']}%")
     if e["errors"]: print("Errors:", e["errors"])
 
 if __name__ == "__main__":

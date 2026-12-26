@@ -35,11 +35,12 @@ def paper_live_html() -> str:
         st=json.loads((Path(__file__).parent/"output"/"paper_live_state.json").read_text())
     except Exception:
         return "<h2>Live paper trades (real prices, virtual $)</h2><p>No cycle yet — first runs on startup.</p>"
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min, trades only at score &gt;=50, exits &lt;40. Page auto-refreshes.</p>"
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min, trades only at score &gt;=50, exits &lt;40, take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>"
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"
-        out+=f"<section><h3>{html.escape(name)}</h3><p>Cash ${l.get('cash','')} · open {len(pos)}</p><table><tr><th>Token</th><th>Qty</th><th>Entry</th></tr>{rows}</table></section>"
+        realized=round(sum(tr.get('pnl_usd',0) for tr in l.get('trades',[]) if 'pnl_usd' in tr),2)
+        out+=f"<section><h3>{html.escape(name)}</h3><p>Cash ${l.get('cash','')} · open {len(pos)} · realized P&amp;L ${realized}</p><table><tr><th>Token</th><th>Qty</th><th>Entry</th></tr>{rows}</table></section>"
     return out
 
 def live_html() -> str:

@@ -7,5 +7,7 @@
     "61ZExsqwkQdbSBDjkPYya4UFHGvCtDCTAzz34iYuf4A4",
     "aqQRs3UJmHs7ktoLo46HZAzvG9P3oCoZ41nENqFbory",
     "EpFTb2XcGiMyGLykZ9VYmyPWz2AHEwAggqSbwJpypump"
-  ]
+  ],
+  "take_profit_pct": 50,
+  "stop_loss_pct": 30
 }
