@@ -141,7 +141,7 @@ class TestAIAutonomousAdapter(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(d["action"], "hold")       # rubric 85 but NO fallback buy
         self.assertIn("budget exhausted 1/1", d["mode"])
-        self.assertEqual(DailyBudget().limit, 40)   # production default
+        self.assertEqual(DailyBudget().limit, 48)   # production default
     def test_budget_resets_next_utc_day(self):
         b = DailyBudget(1, {"date": "2026-12-26", "used": 1})
         self.assertFalse(b.try_consume(datetime(2026, 12, 26, 23, tzinfo=timezone.utc)))

@@ -64,7 +64,7 @@ Dashboard now has two tabs: **Paper** and **Live Read-Only**.
 `python3 paper_live.py` runs one cycle: polls watch tokens + DexScreener
 boosted/trending Solana tokens (adds liquid >$50k newcomers, max 12 watch),
 enriches with read-only on-chain mint/freeze authority + top-10 concentration,
-scores Astra/Grok, paper-enters at score >=50 (20% of cash, 0.25% fee +
+scores Astra/Grok, paper-enters at score >=45 (20% of cash, 0.25% fee +
 slippage), paper-exits below 40, take-profit paper-sells at +50% vs entry
 and stop-loss at -30% (configurable: `take_profit_pct`/`stop_loss_pct` in
 `config.json`). Realized P&L is recorded on every close and summed per ledger. Persistent separate $100 virtual ledger per
@@ -75,7 +75,7 @@ Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`
 
 ## OpenRouter free AI-autonomous models + 4 ledgers (updated Dec 26, 2026)
 Four models, separate $100 virtual ledger each. **Astra analyst** and
-**Grok reviewer** are the original rubric mocks, unchanged (enter >=50 at
+**Grok reviewer** are the original rubric mocks, unchanged (enter >=45 at
 20% of cash, exit <40; ledgers preserved). **GLM 5.3 analyst**
 (`z-ai/glm-5.3:free`) and **Nemotron reviewer**
 (`nvidia/nemotron-3.5-super-vl:free`) are **AI-autonomous**: each decision
@@ -90,8 +90,8 @@ Hard safety kept for all four: paper only, take-profit +50% / stop-loss -30%
 force-close checked every 5-min cycle before any decision (never re-bought
 the same cycle), 0.25% fee + slippage, sizes clamped to cash/position.
 Budget: free tier is ~50 requests/day, so AI rounds are paced by
-`ai_autonomous_interval_minutes` (default 90 -> 32 calls/day) under the
-shared daily budget guard `ai_daily_budget` (40, persisted, counts attempts,
+`ai_autonomous_interval_minutes` (default 30, budget-capped) under the
+shared daily budget guard `ai_daily_budget` (48, persisted, counts attempts,
 resets UTC); between rounds the AI models hold. A round only starts if both
 models can call. Budget exhausted / API failure -> hold, labeled, never a
 silent rubric trade. No key / AI disabled -> clearly-labeled **MOCK fallback**

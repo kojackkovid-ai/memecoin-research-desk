@@ -17,10 +17,11 @@ class TestDesk(unittest.TestCase):
         bad, _, miss = rubric(snap(liquidity_usd=100, holders=10, top10_holder_pct=90,
                                    mint_authority_revoked=False, freeze_authority_revoked=False))
         self.assertLess(bad, EXIT_SCORE); self.assertTrue(miss)
-    def test_thresholds_50_entry_40_exit(self):
-        self.assertEqual((ENTRY_SCORE, EXIT_SCORE), (50, 40))
-        self.assertEqual(decision_for(50), "paper-enter")
-        self.assertEqual(decision_for(49), "watch")
+    def test_thresholds_45_entry_40_exit(self):
+        self.assertEqual((ENTRY_SCORE, EXIT_SCORE), (45, 40))
+        self.assertEqual(decision_for(45), "paper-enter")
+        self.assertEqual(decision_for(44), "watch")
+        self.assertEqual(decision_for(44), "watch")
         self.assertEqual(decision_for(40), "watch")
         self.assertEqual(decision_for(39), "paper-exit/watch")
         # score exactly 50: liq>=100k(25)+mint(12)+freeze(13), rest zero
@@ -29,7 +30,7 @@ class TestDesk(unittest.TestCase):
         # score 45: liq(25)+volume band(20), no authority -> watch, NOT exit (was exit <45 boundary zone)
         a45 = AstraAdapter().assess(snap(holders=0, top10_holder_pct=100,
                                          mint_authority_revoked=False, freeze_authority_revoked=False))
-        self.assertEqual(a45["score"], 45); self.assertEqual(a45["decision"], "watch")
+        self.assertEqual(a45["score"], 45); self.assertEqual(a45["decision"], "paper-enter")
     def test_validation_rejects_bad_and_stale(self):
         now = datetime(2026,12,26,10,0,tzinfo=timezone.utc)
         self.assertTrue(snap(price_usd=0).validate(now))

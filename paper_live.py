@@ -5,13 +5,13 @@ Polls watch tokens + DexScreener trending (boosted) Solana tokens, enriches
 snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 (public RPC allowlist in live.py), then trades FOUR separate $100 paper ledgers:
   Astra analyst + Grok reviewer: rubric mocks, unchanged
-    score >= 50 -> paper-enter (20% of cash) · score < 40 -> paper-exit
+    score >= 45 -> paper-enter (20% of cash) · score < 40 -> paper-exit
   GLM 5.3 analyst + Nemotron reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
     Full snapshots + own portfolio in one batched OpenRouter-free call per
     model per decision round; the model decides buy/sell/hold + size with
     reasoning. NO rubric entry/exit gates for these two. Rounds paced by
-    ai_autonomous_interval_minutes (default 90) under the shared daily budget
-    guard (40 req/day); between rounds they hold. No key / AI disabled ->
+    ai_autonomous_interval_minutes (default 30) under the shared daily budget
+    guard (48 req/day); between rounds they hold. No key / AI disabled ->
     clearly-labeled MOCK fallback on the rubric. Key: env OPENROUTER_API_KEY.
   ALL FOUR, hard safety: take-profit paper-sell at +50% vs entry and
   stop-loss at -30% (config take_profit_pct/stop_loss_pct), checked every
@@ -35,8 +35,8 @@ STATE = ROOT / "output" / "paper_live_state.json"
 LOG = ROOT / "output" / "paper_live_log.jsonl"
 BOOSTED = ["https://api.dexscreener.com/token-boosts/top/v1",
            "https://api.dexscreener.com/token-boosts/latest/v1"]
-MIN_LIQUIDITY = 50_000
-MAX_WATCH = 12
+MIN_LIQUIDITY = 25_000
+MAX_WATCH = 20
 MAX_TRENDING_CHECK = 20
 
 def enrich(snap: Snapshot, mint: str, rpc_url: str, opener=None) -> Snapshot:

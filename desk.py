@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 FEE_RATE = 0.0025          # hypothetical 0.25% per paper fill
 MAX_STALE_SECONDS = 3600   # reject snapshots older than this vs replay clock
-ENTRY_SCORE = 50           # paper-enter at score >= 50 (lowered from 65, Dec 26 2026)
+ENTRY_SCORE = 45           # paper-enter at score >= 45 (lowered 65->50->45, Dec 26 2026)
 EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
 TAKE_PROFIT_PCT = 50.0     # paper-sell at >= +50% vs entry price (configurable)
 STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
@@ -27,8 +27,8 @@ STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 ANALYST_MODEL = "z-ai/glm-5.3:free"                    # GLM 5.3 (free)
 REVIEWER_MODEL = "nvidia/nemotron-3.5-super-vl:free"   # Nemotron 3.5 Super VL (free)
-AI_DAILY_BUDGET = 40       # requests/day across BOTH models (under 50 free cap)
-AI_AUTONOMOUS_INTERVAL_MINUTES = 90.0  # 2 models x 16 rounds/day = 32 <= budget
+AI_DAILY_BUDGET = 48       # requests/day across BOTH models (under 50 free cap)
+AI_AUTONOMOUS_INTERVAL_MINUTES = 30.0  # 30min rounds, 48/day budget caps at 24 rounds
 
 def decision_for(score: int) -> str:
     return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
