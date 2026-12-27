@@ -12,3 +12,5 @@ services:
         value: "300"
       - key: PYTHON_VERSION
         value: "3.12.7"
+      - key: OPENROUTER_API_KEY
+        sync: false

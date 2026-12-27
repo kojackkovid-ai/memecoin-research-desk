@@ -1,4 +1,4 @@
-import json, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -16,6 +16,9 @@ def snap(price=1.0, liq=200_000, vol=20_000, top10=10.0, mint_rev=True, freeze_r
 
 class TestPaperLive(unittest.TestCase):
     def setUp(self):
+        # AI adapters must never call the real API from tests: no key -> mock fallback
+        self._saved_key = os.environ.pop("OPENROUTER_API_KEY", None)
+        self.addCleanup(lambda: self._saved_key and os.environ.__setitem__("OPENROUTER_API_KEY", self._saved_key))
         self.tmp = tempfile.TemporaryDirectory()
         self.state = Path(self.tmp.name) / "state.json"
         self.log = Path(self.tmp.name) / "log.jsonl"
@@ -25,8 +28,10 @@ class TestPaperLive(unittest.TestCase):
             fetch=lambda mint, opener=None: s, enrich_fn=lambda sn, m, r, opener=None: sn,
             trending=trending)
     def test_entry_persists_and_no_double_buy(self):
-        e = self.cycle(snap())  # score 25+20+0+15+12+13=85 Astra, 78 Grok -> enter both
-        self.assertEqual(len(e["actions"]), 2)
+        e = self.cycle(snap())  # 85 Astra/GLM, 78 Grok/Nemotron -> all 4 enter (AI mock fallback, no key)
+        self.assertEqual(len(e["actions"]), 4)
+        self.assertEqual({a["model"] for a in e["actions"]},
+                         {"Astra analyst", "Grok reviewer", "GLM 5.3 analyst", "Nemotron reviewer"})
         for act in e["actions"]:
             self.assertIn("PAPER BUY", act["action"]); self.assertGreater(act["fee_usd"], 0)
         e2 = self.cycle(snap(price=1.1))
@@ -38,14 +43,14 @@ class TestPaperLive(unittest.TestCase):
         self.cycle(snap())
         e = self.cycle(snap(price=1.5, liq=1_000, vol=0, top10=100, mint_rev=False, freeze_rev=False))
         sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
-        self.assertEqual(len(sells), 2)
+        self.assertEqual(len(sells), 4)
         for s in sells: self.assertIn("pnl_usd", s)
         self.assertEqual(e["ledgers"]["Astra analyst"]["open_positions"], [])
-    def test_mid_score_50_enters_astra_only(self):
-        # Astra 25(liq)+12(mint)+13(freeze)=50 -> enter at new threshold; Grok 43 -> watch
+    def test_mid_score_50_enters_analysts_only(self):
+        # Astra/GLM 25(liq)+12(mint)+13(freeze)=50 -> enter; Grok/Nemotron 43 -> watch
         e = self.cycle(snap(liq=200_000, vol=100, top10=100))
-        self.assertEqual(len(e["actions"]), 1)
-        self.assertEqual(e["actions"][0]["model"], "Astra analyst")
+        self.assertEqual(len(e["actions"]), 2)
+        self.assertEqual({a["model"] for a in e["actions"]}, {"Astra analyst", "GLM 5.3 analyst"})
         self.assertIn("PAPER BUY", e["actions"][0]["action"])
     def test_low_score_no_entry(self):
         e = self.cycle(snap(liq=60_000, vol=100, top10=100, mint_rev=False, freeze_rev=False))
@@ -69,7 +74,7 @@ class TestPaperLive(unittest.TestCase):
         self.assertEqual(e["actions"], [])
         e = self.cycle(snap(price=1.50))         # exactly +50%: TP close, no same-cycle re-buy
         sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
-        self.assertEqual(len(e["actions"]), 2); self.assertEqual(len(sells), 2)
+        self.assertEqual(len(e["actions"]), 4); self.assertEqual(len(sells), 4)
         for s in sells:
             self.assertIn("take-profit", s["exit_reason"])
             self.assertEqual(s["return_pct"], 50.0)
@@ -87,7 +92,7 @@ class TestPaperLive(unittest.TestCase):
         self.assertEqual(e["actions"], [])
         e = self.cycle(snap(price=0.70))         # exactly -30%: SL close
         sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
-        self.assertEqual(len(sells), 2)
+        self.assertEqual(len(sells), 4)
         for s in sells:
             self.assertIn("stop-loss", s["exit_reason"])
             self.assertEqual(s["return_pct"], -30.0)
@@ -99,7 +104,7 @@ class TestPaperLive(unittest.TestCase):
         self.cycle(snap())
         e = self.cycle(snap(price=1.10))         # +10% hits custom TP (not default 50)
         sells = [a for a in e["actions"] if "take-profit" in a.get("exit_reason", "")]
-        self.assertEqual(len(sells), 2)
+        self.assertEqual(len(sells), 4)
         st = json.loads(self.state.read_text())
         self.assertEqual(st["ledgers"]["Astra analyst"]["take_profit_pct"], 10)
         self.assertEqual(st["ledgers"]["Astra analyst"]["stop_loss_pct"], 5)

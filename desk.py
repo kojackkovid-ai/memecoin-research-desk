@@ -17,6 +17,14 @@ ENTRY_SCORE = 50           # paper-enter at score >= 50 (lowered from 65, Dec 26
 EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
 TAKE_PROFIT_PCT = 50.0     # paper-sell at >= +50% vs entry price (configurable)
 STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
+# OpenRouter FREE models (Dec 26, 2026). Key from env OPENROUTER_API_KEY only —
+# never stored in config/state/logs. Free tier ~50 req/day, so AI review runs
+# ONLY on rubric entry candidates, under a persisted daily budget guard.
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+ANALYST_MODEL = "z-ai/glm-5.3:free"                    # GLM 5.3 (free)
+REVIEWER_MODEL = "nvidia/nemotron-3.5-super-vl:free"   # Nemotron 3.5 Super VL (free)
+AI_DAILY_BUDGET = 40       # requests/day across BOTH models (under 50 free cap)
+AI_COOLDOWN_HOURS = 6.0    # reuse a cached AI verdict per token+model this long
 
 def decision_for(score: int) -> str:
     return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
@@ -71,50 +79,151 @@ def rubric(s: Snapshot) -> tuple[int, list[str], list[str]]:
     return min(score,100), reasons, missing
 
 class MockAdapter:
-    """Clearly-labeled mock. Used unless real API env vars are set."""
-    name = "mock"; bias = 0
-    def assess(self, s: Snapshot) -> dict:
+    """Clearly-labeled mock rubric lens. Default unless AI review is invoked."""
+    name = "mock"; bias = 0; model_id = None
+    def rubric_assessment(self, s: Snapshot) -> dict:
         score, reasons, missing = rubric(s)
         score = max(0, min(100, score + self.bias))
-        return {"model": self.name, "mode": "MOCK (simulated, no API call)",
-                "score": score, "reasons": reasons, "missing_or_risk": missing,
-                "uncertainty": "high — rubric only, not a probability of profit",
+        return {"model": self.name, "model_id": self.model_id,
+                "mode": "MOCK (simulated, no API call)",
+                "score": score, "rubric_score": score, "reasons": reasons,
+                "missing_or_risk": missing,
+                "uncertainty": "high \u2014 rubric only, not a probability of profit",
+                "decision": decision_for(score)}
+    def assess(self, s: Snapshot, **kw) -> dict:
+        return self.rubric_assessment(s)
+
+class DailyBudget:
+    """Persisted daily request guard shared by both AI models.
+
+    Counts ATTEMPTS (a failed call may still count against the free cap).
+    Resets on UTC date change. Serializes to/from plain dict for state file.
+    """
+    def __init__(self, limit: int = AI_DAILY_BUDGET, state: dict | None = None):
+        self.limit = max(0, int(limit))
+        state = state or {}
+        self.date = state.get("date")
+        self.used = int(state.get("used", 0))
+    def _roll(self, now: datetime):
+        today = now.astimezone(timezone.utc).date().isoformat()
+        if self.date != today:
+            self.date, self.used = today, 0
+    def try_consume(self, now: datetime | None = None) -> bool:
+        self._roll(now or datetime.now(timezone.utc))
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+    def remaining(self, now: datetime | None = None) -> int:
+        self._roll(now or datetime.now(timezone.utc))
+        return max(0, self.limit - self.used)
+    def to_dict(self) -> dict:
+        self._roll(datetime.now(timezone.utc))
+        return {"date": self.date, "used": self.used, "limit": self.limit}
+
+class OpenRouterAdapter(MockAdapter):
+    """Rubric every cycle; OpenRouter FREE AI review only on entry candidates.
+
+    Candidate = rubric score >= ENTRY_SCORE and token not already held.
+    AI score then decides (veto below ENTRY_SCORE = no paper entry).
+    No key / budget exhausted / API failure -> labeled MOCK fallback on the
+    rubric score, so paper trading continues and the log says exactly why.
+    A cached verdict (cooldown) is reused instead of re-calling, so an AI
+    veto is not undone by a mock fallback on the next 5-min cycle.
+    Key: env OPENROUTER_API_KEY only. Never stored, logged, or returned.
+    """
+    def __init__(self, model_id: str | None = None):
+        if model_id:
+            self.model_id = model_id
+    def assess(self, s: Snapshot, ai_review: bool = False, budget: DailyBudget | None = None,
+               opener=None, holding: bool = False, cache: dict | None = None,
+               cooldown_hours: float = AI_COOLDOWN_HOURS,
+               now: datetime | None = None) -> dict:
+        base = self.rubric_assessment(s)
+        if not ai_review or holding or base["score"] < ENTRY_SCORE:
+            return base  # rubric-only: not an entry candidate, zero AI spend
+        now = now or datetime.now(timezone.utc)
+        cache_key = f"{s.token}|{self.model_id}"
+        if cache is not None:
+            hit = cache.get(cache_key)
+            if hit:
+                try:
+                    age_h = (now - datetime.fromisoformat(hit["ts"])).total_seconds() / 3600
+                except Exception:
+                    age_h = cooldown_hours + 1
+                if age_h < cooldown_hours:
+                    out = dict(hit["assessment"])
+                    out["mode"] = f"AI cached ({self.model_id}, {age_h:.1f}h old, cooldown)"
+                    out["rubric_score"] = base["score"]
+                    return out
+        key = os.environ.get("OPENROUTER_API_KEY")
+        if not key:
+            base["mode"] = "MOCK (no OPENROUTER_API_KEY in env)"
+            return base
+        if budget is not None and not budget.try_consume(now):
+            base["mode"] = f"MOCK fallback (OpenRouter daily budget exhausted {budget.used}/{budget.limit})"
+            return base
+        try:
+            out = self._call_openrouter(s, base, key, opener=opener)
+        except Exception as e:  # HTTP, timeout, bad JSON: labeled mock fallback
+            base["mode"] = f"MOCK fallback (OpenRouter failed: {type(e).__name__})"
+            return base
+        if cache is not None:
+            cache[cache_key] = {"ts": now.isoformat(), "assessment": out}
+        return out
+    def _call_openrouter(self, s: Snapshot, base: dict, key: str, opener=None) -> dict:
+        prompt = (
+            "You are reviewing a memecoin PAPER-trading entry candidate. Be skeptical: "
+            "most memecoins go to zero. Score 0-100 as a descriptive research rubric, "
+            "NOT a probability of profit. Unknown fields (holders=0, top10=100) mean "
+            "data is missing, not good. Reply with JSON only: "
+            '{"score": <int 0-100>, "reasons": [<short strings>], '
+            '"missing_or_risk": [<short strings>]}.\n'
+            f"Rubric score: {base['score']}/100; rubric reasons: {base['reasons']}; "
+            f"rubric risks: {base['missing_or_risk']}.\nSnapshot: " + json.dumps(asdict(s)))
+        req = urllib.request.Request(OPENROUTER_URL, data=json.dumps({
+            "model": self.model_id, "temperature": 0, "max_tokens": 500,
+            "messages": [{"role": "user", "content": prompt}]}).encode(),
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {key}",
+                     "X-Title": "memecoin-research-desk"})
+        open_fn = opener or urllib.request.urlopen
+        with open_fn(req, timeout=30) as r:
+            content = json.load(r)["choices"][0]["message"]["content"]
+        parsed = json.loads(content[content.index("{"):content.rindex("}") + 1])
+        score = max(0, min(100, int(parsed["score"])))
+        clean = lambda v: [str(x)[:200] for x in v[:8]] if isinstance(v, list) else []
+        return {"model": self.name, "model_id": self.model_id,
+                "mode": f"AI ({self.model_id} via OpenRouter free)",
+                "score": score, "rubric_score": base["score"],
+                "reasons": clean(parsed.get("reasons")),
+                "missing_or_risk": clean(parsed.get("missing_or_risk")),
+                "uncertainty": "model output, not a probability of profit",
                 "decision": decision_for(score)}
 
 class AstraAdapter(MockAdapter):
+    """Original mock analyst. Ledger preserved alongside the AI models."""
     name = "Astra analyst"; bias = 0
-    def assess(self, s):
-        if os.environ.get("ASTRA_API_KEY") and os.environ.get("ASTRA_API_URL"):
-            return _remote_assess(self.name, os.environ["ASTRA_API_URL"], os.environ["ASTRA_API_KEY"], s)
-        return super().assess(s)
 
 class GrokAdapter(MockAdapter):
-    name = "Grok reviewer"; bias = -7  # independent, more skeptical mock lens
-    def assess(self, s):
-        if os.environ.get("XAI_API_KEY"):
-            return _remote_assess(self.name, "https://api.x.ai/v1/chat/completions",
-                                  os.environ["XAI_API_KEY"], s, model=os.environ.get("GROK_MODEL","grok-4"))
-        return super().assess(s)
+    """Original mock reviewer, skeptical lens. Ledger preserved."""
+    name = "Grok reviewer"; bias = -7
 
-def _remote_assess(name, url, key, s, model="default"):
-    """Optional authorized API path. Falls back to labeled mock on any failure."""
-    try:
-        prompt = ("Score this memecoin snapshot 0-100 as a descriptive research rubric "
-                  "(not profit probability). Reply JSON {score,reasons,missing_or_risk}. " + json.dumps(asdict(s)))
-        req = urllib.request.Request(url, data=json.dumps(
-            {"model": model, "messages":[{"role":"user","content":prompt}]}).encode(),
-            headers={"Content-Type":"application/json","Authorization":f"Bearer {key}"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            content = json.load(r)["choices"][0]["message"]["content"]
-        parsed = json.loads(content[content.index("{"):content.rindex("}")+1])
-        score = max(0, min(100, int(parsed["score"])))
-        return {"model": name, "mode": "API", "score": score,
-                "reasons": parsed.get("reasons",[]), "missing_or_risk": parsed.get("missing_or_risk",[]),
-                "uncertainty": "model output, not a probability of profit",
-                "decision": decision_for(score)}
-    except Exception as e:
-        out = MockAdapter().assess(s); out["model"]=name
-        out["mode"]=f"MOCK fallback (API failed: {type(e).__name__})"; return out
+class AnalystAdapter(OpenRouterAdapter):
+    name = "GLM 5.3 analyst"; bias = 0; model_id = ANALYST_MODEL
+
+class ReviewerAdapter(OpenRouterAdapter):
+    name = "Nemotron reviewer"; bias = -7  # skeptical rubric lens; AI decides candidates
+    model_id = REVIEWER_MODEL
+
+def make_adapters(cfg: dict | None = None) -> list:
+    """4 models, separate $100 paper ledger each (John, Dec 26 2026):
+    Astra + Grok mocks kept, GLM + Nemotron OpenRouter-free AI added.
+    Only the AI pair can spend the shared daily AI budget."""
+    cfg = cfg or {}
+    return [AstraAdapter(), GrokAdapter(),
+            AnalystAdapter(cfg.get("ai_analyst_model") or ANALYST_MODEL),
+            ReviewerAdapter(cfg.get("ai_reviewer_model") or REVIEWER_MODEL)]
 
 class PaperLedger:
     """Separate virtual ledger per model. $100 start, fees + slippage modeled."""
@@ -189,7 +298,7 @@ def run_replay(path: Path | None = None) -> dict:
     raw = json.loads(path.read_text())
     snaps = [Snapshot(**r) for r in raw["snapshots"]]
     snaps.sort(key=lambda s: s.timestamp)
-    adapters = [AstraAdapter(), GrokAdapter()]
+    adapters = make_adapters()  # replay is rubric-only, never spends AI budget
     ledgers = {a.name: PaperLedger(a.name) for a in adapters}
     log, prices = [], {}
     for s in snaps:
@@ -199,7 +308,7 @@ def run_replay(path: Path | None = None) -> dict:
             log.append({"ts":s.timestamp,"token":s.token,"rejected":errs,"simulated":True}); continue
         prices[s.token] = s.price_usd
         assessments = [a.assess(s) for a in adapters]
-        agree = assessments[0]["decision"] == assessments[1]["decision"]
+        agree = len({a["decision"] for a in assessments}) == 1
         for a, assessment in zip(adapters, assessments):
             led = ledgers[a.name]
             if assessment["decision"] == "paper-enter": led.enter(s, s.timestamp)

@@ -50,7 +50,7 @@ class TestDesk(unittest.TestCase):
     def test_replay_end_to_end(self):
         r = run_replay()
         self.assertTrue(r["simulated"])
-        self.assertEqual(set(r["ledgers"]), {"Astra analyst", "Grok reviewer"})
+        self.assertEqual(set(r["ledgers"]), {"Astra analyst", "Grok reviewer", "GLM 5.3 analyst", "Nemotron reviewer"})
         for d in r["ledgers"].values():
             self.assertEqual(d["summary"]["start_usd"], 100.0)
             self.assertEqual(d["summary"]["open_positions"], [])

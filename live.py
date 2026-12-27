@@ -10,7 +10,7 @@ from __future__ import annotations
 import json, os, re, urllib.request, urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
-from desk import Snapshot, AstraAdapter, GrokAdapter
+from desk import Snapshot, make_adapters
 
 ROOT = Path(__file__).parent
 DEFAULT_RPC = "https://api.mainnet-beta.solana.com"
@@ -122,7 +122,7 @@ def live_report(cfg=None, opener=None) -> dict:
         except Exception as e: out["errors"].append(f"wallet read failed: {type(e).__name__}: {e}")
     else:
         out["wallet"] = {"status": "no public address configured — paste a PUBLIC address in config.json (never a private key/seed)"}
-    adapters = [AstraAdapter(), GrokAdapter()]
+    adapters = make_adapters(cfg)  # rubric-only here; AI review only in paper_live entry path
     for mint in cfg.get("watch_tokens", []):
         try:
             snap = fetch_market_snapshot(mint, opener=opener)
@@ -130,7 +130,7 @@ def live_report(cfg=None, opener=None) -> dict:
             assessments = [a.assess(snap) for a in adapters]
             out["markets"].append({"mint": mint, "snapshot": snap.__dict__, "validation_errors": errs,
                 "assessments": assessments,
-                "models_agree": assessments[0]["decision"] == assessments[1]["decision"],
+                "models_agree": len({a["decision"] for a in assessments}) == 1,
                 "note": "Research score only. No order/alert/action is taken."})
         except Exception as e:
             out["errors"].append(f"market {mint}: {type(e).__name__}: {e}")

@@ -3,7 +3,9 @@
 
 Polls watch tokens + DexScreener trending (boosted) Solana tokens, enriches
 snapshots with read-only on-chain mint/freeze authority + top-10 concentration
-(public RPC allowlist in live.py), scores with Astra/Grok adapters, and takes
+(public RPC allowlist in live.py), scores rubric every cycle with 4 models (Astra/Grok mocks kept + GLM 5.3 / Nemotron AI)
+(OpenRouter FREE AI review only on rubric entry candidates >=50, daily budget
+guard 40 req, key from env OPENROUTER_API_KEY only, labeled mock fallback), and takes
 PAPER entries/exits per existing desk rules:
   score >= 50 -> paper-enter (20% of cash, 0.25% fee + slippage)
   score <  40 -> paper-exit/watch
@@ -18,8 +20,8 @@ from __future__ import annotations
 import fcntl, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from desk import (Snapshot, AstraAdapter, GrokAdapter, PaperLedger,
-                  TAKE_PROFIT_PCT, STOP_LOSS_PCT)
+from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
+                  TAKE_PROFIT_PCT, STOP_LOSS_PCT, AI_DAILY_BUDGET, AI_COOLDOWN_HOURS)
 import live as live_mod
 from live import fetch_market_snapshot, load_config, rpc_read, _get_json, validate_public_address
 
@@ -88,7 +90,7 @@ def ledger_from_dict(d: dict) -> PaperLedger:
 def load_state(path: Path = STATE) -> dict:
     if path.exists():
         return json.loads(path.read_text())
-    adapters = [AstraAdapter(), GrokAdapter()]
+    adapters = make_adapters()
     return {"simulated": True, "warning": "PAPER ONLY — virtual funds, real prices, no real orders.",
             "created_at": datetime.now(timezone.utc).isoformat(), "cycles": 0,
             "watch_tokens": [], "last_prices": {}, "symbols": {},
@@ -101,7 +103,8 @@ def save_state(state: dict, path: Path = STATE):
     os.replace(tmp, path)
 
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
-              fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints) -> dict:
+              fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
+              ai_opener=None) -> dict:
     cfg = cfg or load_config()
     state = load_state(state_path)
     watch = list(dict.fromkeys(list(cfg.get("watch_tokens", [])) + state.get("watch_tokens", [])))
@@ -117,7 +120,13 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                 watch.append(mint); added.append(mint); snaps[mint] = s
         except Exception as e:
             errors.append(f"trending {mint[:8]}: {type(e).__name__}")
-    adapters = [AstraAdapter(), GrokAdapter()]
+    adapters = make_adapters(cfg)
+    # Astra/Grok ledgers preserved as-is; GLM/Nemotron ledgers are added
+    # fresh ($100) by the setdefault below on first cycle after this change.
+    budget = DailyBudget(int(cfg.get("ai_daily_budget", AI_DAILY_BUDGET)),
+                         state.get("ai_budget"))
+    ai_cache = state.setdefault("ai_cache", {})
+    ai_enabled = cfg.get("ai_review", True)
     tp = float(cfg.get("take_profit_pct", TAKE_PROFIT_PCT))
     sl = float(cfg.get("stop_loss_pct", STOP_LOSS_PCT))
     ledgers = {n: ledger_from_dict(d) for n, d in state["ledgers"].items()}
@@ -137,7 +146,13 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                 rows.append({"mint": mint, "symbol": symbol, "rejected": errs}); continue
             state["last_prices"][mint] = snap.price_usd
             state["symbols"][mint] = symbol
-            assessments = [a.assess(snap) for a in adapters]
+            # Rubric every cycle; AI review only inside assess() for entry
+            # candidates (rubric >=50, not already held), budget-guarded.
+            assessments = [a.assess(snap, ai_review=bool(ai_enabled), budget=budget,
+                                    opener=ai_opener, cache=ai_cache,
+                                    cooldown_hours=float(cfg.get("ai_cooldown_hours", AI_COOLDOWN_HOURS)),
+                                    holding=mint in ledgers[a.name].positions)
+                           for a in adapters]
             for a, assessment in zip(adapters, assessments):
                 led = ledgers[a.name]; before = len(led.trades)
                 # TP/SL first: a close here must not be re-bought this cycle
@@ -154,16 +169,18 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                          "mint_authority_revoked": snap.mint_authority_revoked,
                          "freeze_authority_revoked": snap.freeze_authority_revoked,
                          "source": snap.source, "assessments": assessments,
-                         "models_agree": assessments[0]["decision"] == assessments[1]["decision"]})
+                         "models_agree": len({a["decision"] for a in assessments}) == 1})
         except Exception as e:
             errors.append(f"{mint[:8]}: {type(e).__name__}: {e}")
+    state["ai_budget"] = budget.to_dict()
     state.update({"watch_tokens": watch, "cycles": state.get("cycles", 0) + 1,
                   "last_cycle_at": now,
                   "ledgers": {n: ledger_to_dict(l) for n, l in ledgers.items()}})
     save_state(state, state_path)
     summary = {n: l.summary(state["last_prices"]) for n, l in ledgers.items()}
     entry = {"ts": now, "simulated": True, "cycle": state["cycles"], "added_trending": added,
-             "rows": rows, "actions": actions, "errors": errors, "ledgers": summary}
+             "rows": rows, "actions": actions, "errors": errors, "ledgers": summary,
+             "ai_budget": budget.to_dict()}
     log_path.parent.mkdir(exist_ok=True)
     with open(log_path, "a") as f: f.write(json.dumps(entry) + "\n")
     return entry
@@ -179,15 +196,16 @@ def main():
     print(f"=== PAPER ONLY cycle {e['cycle']} {e['ts']} ===")
     for r in e["rows"]:
         if "assessments" in r:
-            a, g = r["assessments"]
-            print(f"{r['symbol']}: ${r['price_usd']:.8g} liq ${r['liquidity_usd']:,.0f} "
-                  f"Astra {a['score']} ({a['decision']}) Grok {g['score']} ({g['decision']})")
+            scores = " · ".join(f"{a['model']} {a['score']} ({a['decision']}, {a['mode']})"
+                                 for a in r["assessments"])
+            print(f"{r['symbol']}: ${r['price_usd']:.8g} liq ${r['liquidity_usd']:,.0f} {scores}")
     for act in e["actions"]: print("ACTION:", json.dumps(act))
     if not e["actions"]: print("No paper entries/exits this cycle.")
     for n, s in e["ledgers"].items():
         print(f"{n}: equity ${s['equity_usd']} cash ${s['cash_usd']} open {s['open_positions']} "
               f"closed {s['closed_trades']} W{s['wins']}/L{s['losses']} "
               f"realized P&L ${s['realized_pnl_usd']} maxDD {s['max_drawdown_pct']}%")
+    print(f"AI budget: {e['ai_budget']['used']}/{e['ai_budget']['limit']} OpenRouter free requests today")
     if e["errors"]: print("Errors:", e["errors"])
 
 if __name__ == "__main__":

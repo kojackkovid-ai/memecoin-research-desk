@@ -72,3 +72,21 @@ model in `output/paper_live_state.json`; append-only `output/paper_live_log.json
 Real prices, virtual money only — no wallet/keys/signing/orders.
 Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`
 (file lock prevents overlap; DexScreener/RPC public rate limits respected).
+
+## OpenRouter free AI review + 4 models (added Dec 26, 2026)
+Four models, separate $100 virtual ledger each: **Astra analyst** and
+**Grok reviewer** (original mocks, ledgers preserved) plus **GLM 5.3 analyst**
+(`z-ai/glm-5.3:free`) and **Nemotron reviewer**
+(`nvidia/nemotron-3.5-super-vl:free`) via OpenRouter free models.
+Rubric scores every cycle for all four; the AI pair is called ONLY on entry
+candidates (rubric >=50 and not already held), and the AI score then decides
+(veto <50 = no paper entry). Shared daily budget guard: 40 requests/day
+(`ai_daily_budget`, persisted in state, counts attempts, resets UTC) — under
+the ~50/day free cap. Verdicts cached 6h per token+model (`ai_cooldown_hours`)
+so a veto is not re-bought next cycle. No key / budget exhausted / API failure
+-> clearly-labeled MOCK fallback on the rubric score.
+Key: set `OPENROUTER_API_KEY` in the environment only (local cron env and/or
+Render env var, `sync: false` in render.yaml). Never put it in config.json,
+state, or logs — the code never stores or prints it. Until the key is set, the
+AI ledgers run on labeled mock fallback. Model IDs configurable:
+`ai_analyst_model` / `ai_reviewer_model` in config.json.

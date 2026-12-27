@@ -22,12 +22,11 @@ def paper_html() -> str:
             log_rows += f"<tr><td>{row['ts']}</td><td>{html.escape(row['token'])}</td><td colspan=3>REJECTED: {html.escape(', '.join(row['rejected']))}</td></tr>"
         else:
             a = row["assessments"]
-            log_rows += (f"<tr><td>{row['ts']}</td><td>{html.escape(row['token'])}</td>"
-                         f"<td>Astra {a[0]['score']} ({html.escape(a[0]['mode'])})</td>"
-                         f"<td>Grok {a[1]['score']} ({html.escape(a[1]['mode'])})</td>"
+            cells = "".join(f"<td>{html.escape(a['model'])} {a['score']} ({html.escape(a['mode'])})</td>" for a in a)
+            log_rows += (f"<tr><td>{row['ts']}</td><td>{html.escape(row['token'])}</td>{cells}"
                          f"<td>{'agree' if row['models_agree'] else 'DISAGREE'}</td></tr>")
     return (paper_live_html()+f"<p class=warn><strong>PAPER ONLY.</strong> $100 virtual per model. No wallet, no real orders.</p>"
-            f"{cards}<h2>Research log</h2><table><tr><th>Time</th><th>Token</th><th>Astra</th><th>Grok</th>"
+            f"{cards}<h2>Research log</h2><table><tr><th>Time</th><th>Token</th><th>Models</th>"
             f"<th>Agreement</th></tr>{log_rows}</table>")
 
 def paper_live_html() -> str:
@@ -35,7 +34,8 @@ def paper_live_html() -> str:
         st=json.loads((Path(__file__).parent/"output"/"paper_live_state.json").read_text())
     except Exception:
         return "<h2>Live paper trades (real prices, virtual $)</h2><p>No cycle yet — first runs on startup.</p>"
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min, trades only at score &gt;=50, exits &lt;40, take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>"
+    _b=st.get('ai_budget') or {}
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>AI review (OpenRouter free, entry candidates only): {_b.get('used',0)}/{_b.get('limit',40)} requests today.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min, trades only at score &gt;=50, exits &lt;40, take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>"
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"
@@ -60,8 +60,8 @@ def live_html() -> str:
         s, a = m["snapshot"], m["assessments"]
         out += (f"<h3>{html.escape(s['token'])}</h3><p>${s['price_usd']} · liquidity ${s['liquidity_usd']:,.0f} · "
                 f"vol1h ${s['volume_1h_usd']:,.0f}<br><small>{html.escape(s['source'])}</small><br>"
-                f"Astra {a[0]['score']} · Grok {a[1]['score']} · {'agree' if m['models_agree'] else 'DISAGREE'} "
-                f"(research score only, no action taken)</p>")
+                f"{' · '.join(html.escape(x['model']) + ' ' + str(x['score']) for x in a)} · "
+                f"{'agree' if m['models_agree'] else 'DISAGREE'} (research score only, no action taken)</p>")
     if r["errors"]:
         out += "<p>Errors: " + html.escape("; ".join(r["errors"])) + "</p>"
     return out
