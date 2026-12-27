@@ -85,7 +85,11 @@ trades) in ONE batched OpenRouter call and decides **buy / sell / hold +
 position size with reasoning** per token. There are **no rubric entry/exit
 gates** for these two — they can buy a rubric-10 token or sell a rubric-85
 holding. Buys size as % of cash (adding to a held position allowed,
-weighted-average entry); sells can be partial (% of position).
+weighted-average entry); sells can be partial (% of position). Each model's
+latest real AI round is persisted in state as `last_ai_decisions`
+(timestamp, buy/sell/hold summary, per-token action + reasoning) and shown
+under **Last AI decisions** on the dashboard; budget-exhausted and
+between-round holds never overwrite that reasoning.
 Hard safety kept for all four: paper only, take-profit +50% / stop-loss -30%
 force-close checked every 5-min cycle before any decision (never re-bought
 the same cycle), 0.25% fee + slippage, sizes clamped to cash/position.

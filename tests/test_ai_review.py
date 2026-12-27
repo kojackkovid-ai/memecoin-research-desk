@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import dashboard
 import paper_live
 from desk import (Snapshot, AnalystAdapter, ReviewerAdapter, DailyBudget,
                   PaperLedger, ANALYST_MODEL, REVIEWER_MODEL, OPENROUTER_URL)
@@ -309,6 +310,68 @@ class TestFourModelCycle(unittest.TestCase):
         self.assertEqual(st["ai_budget"]["used"], 2)
         self.assertNotIn(FAKE_KEY, self.state.read_text())
         self.assertNotIn(FAKE_KEY, self.log.read_text())
+    def test_last_ai_decisions_persisted_and_rendered(self):
+        def dec(model):
+            if "glm" in model:
+                return buy_decision(size=10, reasoning="liquidity supports a <small> test")
+            return [{"token": MINT, "action": "hold",
+                     "reasoning": "holders unknown, waiting", "risks": ["concentration"]}]
+        t0 = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
+        s = snap(); s.token = "TEST"; s.timestamp = t0.isoformat()
+        self.cycle(ai_opener(dec), s=s, now_dt=t0)
+        st = json.loads(self.state.read_text())
+        glm = st["last_ai_decisions"]["GLM 5.3 analyst"]
+        nem = st["last_ai_decisions"]["Nemotron reviewer"]
+        self.assertEqual(glm["timestamp"], t0.isoformat())
+        self.assertEqual(glm["summary"], "buy 1 · sell 0 · hold 0")
+        self.assertEqual(glm["decisions"][0]["action"], "buy")
+        self.assertEqual(glm["decisions"][0]["symbol"], "TEST")
+        self.assertIn("liquidity supports", glm["decisions"][0]["reasoning"])
+        self.assertEqual(nem["decisions"][0]["action"], "hold")
+        self.assertIn("holders unknown", nem["decisions"][0]["reasoning"])
+        page = dashboard.paper_live_html(st)
+        self.assertIn("Last AI decisions", page)
+        self.assertIn(t0.isoformat(), page)
+        self.assertIn("BUY", page); self.assertIn("HOLD", page)
+        self.assertIn("liquidity supports a &lt;small&gt; test", page)
+        self.assertIn("holders unknown, waiting", page)
+        self.assertNotIn("<small> test", page)  # reasoning is HTML-escaped
+    def test_between_round_hold_does_not_overwrite_last_ai_reasoning(self):
+        self.cfg["ai_autonomous_interval_minutes"] = 90
+        t0 = datetime(2026, 12, 27, 3, 0, tzinfo=timezone.utc)
+        s = snap(); s.timestamp = t0.isoformat()
+        self.cycle(ai_opener(buy_decision(reasoning="first real reasoning")),
+                   s=s, now_dt=t0)
+        s2 = snap(price=1.1); s2.timestamp = (t0 + timedelta(minutes=5)).isoformat()
+        self.cycle(ai_opener(buy_decision(reasoning="must not appear")),
+                   s=s2, now_dt=t0 + timedelta(minutes=5))
+        st = json.loads(self.state.read_text())
+        for name in ("GLM 5.3 analyst", "Nemotron reviewer"):
+            rec = st["last_ai_decisions"][name]
+            self.assertEqual(rec["timestamp"], t0.isoformat())
+            self.assertIn("first real reasoning", rec["decisions"][0]["reasoning"])
+        self.assertNotIn("must not appear", dashboard.paper_live_html(st))
+    def test_dashboard_renders_legacy_ai_autonomous_reasoning(self):
+        st = {"cycles": 20, "symbols": {MINT: "TEST"}, "ledgers": {},
+              "ai_autonomous": {
+                  "GLM 5.3 analyst": {
+                      "last_round_at": "2026-12-27T02:30:00+00:00",
+                      "decisions": {MINT: {
+                          "model_id": ANALYST_MODEL, "action": "hold",
+                          "mode": "AI autonomous (z-ai/glm-5.3:free via OpenRouter free, key1)",
+                          "reasons": ["legacy hold reasoning"],
+                          "missing_or_risk": ["holders unknown"]}}},
+                  "Nemotron reviewer": {
+                      "last_round_at": "2026-12-27T02:30:00+00:00",
+                      "decisions": {MINT: {
+                          "model_id": REVIEWER_MODEL, "action": "hold",
+                          "mode": "AI autonomous (nvidia/nemotron-3.5-super-vl:free via OpenRouter free, key1)",
+                          "reasons": ["legacy nemotron reasoning"],
+                          "missing_or_risk": []}}}}}
+        page = dashboard.paper_live_html(st)
+        self.assertIn("2026-12-27T02:30:00+00:00", page)
+        self.assertIn("legacy hold reasoning", page)
+        self.assertIn("legacy nemotron reasoning", page)
     def test_ai_buys_token_rubric_rejects(self):
         e = self.cycle(ai_opener(buy_decision(size=15)), s=low_snap())
         self.assertEqual({a["model"] for a in e["actions"]},

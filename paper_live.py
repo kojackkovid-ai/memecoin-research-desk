@@ -20,7 +20,10 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
   cycle BEFORE any model decision, and a TP/SL close is never re-bought in
   the same cycle. 0.25% fee + slippage on every fill; realized P&L on close.
 No wallet, no keys, no signing, no real orders — ever.
-State: output/paper_live_state.json · Append-only log: output/paper_live_log.jsonl
+State: output/paper_live_state.json (incl. last_ai_decisions: each AI
+model's latest real buy/sell/hold round + reasoning + timestamp, shown on
+the dashboard; budget/between-round holds never overwrite it) ·
+Append-only log: output/paper_live_log.jsonl
 """
 from __future__ import annotations
 import fcntl, json, os, tempfile
@@ -132,6 +135,58 @@ def _portfolio(led: PaperLedger, state: dict) -> dict:
             "stop_loss_pct": led.stop_loss_pct,
             "note": "PAPER ONLY. TP/SL force-close regardless of your decision."}
 
+def _decision_rows(rows) -> tuple[list[dict], str]:
+    """Normalize (mint, symbol, assessment) rows for state/dashboard."""
+    out, counts = [], {"buy": 0, "sell": 0, "hold": 0}
+    for mint, symbol, d in rows:
+        action = d.get("action") if d.get("action") in counts else "hold"
+        counts[action] += 1
+        reasons = d.get("reasons") or []
+        out.append({
+            "mint": mint, "symbol": symbol or mint[:8], "action": action,
+            "reasoning": str(reasons[0])[:500] if reasons else "AI gave no reasoning",
+            "confidence": d.get("confidence"),
+            "size_pct_of_cash": d.get("size_pct_of_cash"),
+            "sell_pct_of_position": d.get("sell_pct_of_position"),
+            "risks": [str(x)[:200] for x in (d.get("missing_or_risk") or [])[:8]],
+            "execution": d.get("execution"),
+        })
+    summary = " · ".join(f"{a} {counts[a]}" for a in ("buy", "sell", "hold"))
+    return out, summary
+
+def _last_ai_decision(adapter, decisions: dict, items, now: str) -> dict | None:
+    """Latest REAL AI round only; mock/budget/between-round holds excluded."""
+    if not decisions or not all(
+            str(d.get("mode", "")).startswith("AI autonomous (")
+            and " via OpenRouter free" in str(d.get("mode", ""))
+            for d in decisions.values()):
+        return None
+    rows, summary = _decision_rows(
+        (mint, symbol, decisions[mint]) for mint, symbol, _snap in items
+        if mint in decisions)
+    if not rows:
+        return None
+    return {"model": adapter.name, "model_id": adapter.model_id,
+            "timestamp": now, "summary": summary, "decisions": rows}
+
+def _last_ai_decision_from_state(name: str, record, symbols: dict) -> dict | None:
+    """Backfill normalized last decision from pre-existing ai_autonomous state."""
+    if not isinstance(record, dict):
+        return None
+    decisions = record.get("decisions") or {}
+    if not decisions or not all(
+            isinstance(d, dict)
+            and str(d.get("mode", "")).startswith("AI autonomous (")
+            and " via OpenRouter free" in str(d.get("mode", ""))
+            for d in decisions.values()):
+        return None
+    rows, summary = _decision_rows(
+        (mint, symbols.get(mint, mint[:8]), d) for mint, d in decisions.items())
+    first = next(iter(decisions.values()))
+    return {"model": name, "model_id": first.get("model_id"),
+            "timestamp": record.get("last_round_at"), "summary": summary,
+            "decisions": rows}
+
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
               fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
               ai_opener=None, now_dt: datetime | None = None) -> dict:
@@ -210,6 +265,13 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     # 4) GLM/Nemotron: AI-autonomous rounds (or labeled mock fallback)
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
+    last_ai_decisions = state.setdefault("last_ai_decisions", {})
+    for a in ai_adapters:  # backfill once from rounds stored before this field
+        if a.name not in last_ai_decisions:
+            derived = _last_ai_decision_from_state(
+                a.name, ai_state.get(a.name), state.get("symbols") or {})
+            if derived:
+                last_ai_decisions[a.name] = derived
     key_slots = [slot for slot, _, _ in openrouter_keys()]
     key_present = bool(key_slots)
     if key_slots:
@@ -271,6 +333,9 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                          "AI autonomous sell" if is_ai else "mock fallback score dropped",
                          fraction=fraction, reason=reasoning)
             record(led, symbol, before)
+        last = _last_ai_decision(a, decisions, items, now)
+        if last:  # only a real AI round replaces the displayed reasoning
+            last_ai_decisions[a.name] = last
     # 5) drawdown bookkeeping + rows in watch order
     for led in ledgers.values():
         eq = led.equity(state["last_prices"]); led.peak = max(led.peak, eq)

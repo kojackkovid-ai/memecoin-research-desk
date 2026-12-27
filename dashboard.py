@@ -29,15 +29,84 @@ def paper_html() -> str:
             f"{cards}<h2>Research log</h2><table><tr><th>Time</th><th>Token</th><th>Models</th>"
             f"<th>Agreement</th></tr>{log_rows}</table>")
 
-def paper_live_html() -> str:
-    try:
-        st=json.loads((Path(__file__).parent/"output"/"paper_live_state.json").read_text())
-    except Exception:
-        return "<h2>Live paper trades (real prices, virtual $)</h2><p>No cycle yet — first runs on startup.</p>"
+AI_MODELS = ("GLM 5.3 analyst", "Nemotron reviewer")
+
+def _last_ai_decision(st: dict, name: str) -> dict | None:
+    """Normalized last_ai_decisions, with fallback to older ai_autonomous
+    rounds already persisted on Render so reasoning shows immediately."""
+    rec = (st.get("last_ai_decisions") or {}).get(name)
+    if isinstance(rec, dict) and rec.get("decisions"):
+        return rec
+    legacy = (st.get("ai_autonomous") or {}).get(name) or {}
+    decisions = legacy.get("decisions") or {}
+    if not decisions or not all(
+            isinstance(d, dict)
+            and str(d.get("mode", "")).startswith("AI autonomous (")
+            and " via OpenRouter free" in str(d.get("mode", ""))
+            for d in decisions.values()):
+        return None
+    symbols, rows, counts = st.get("symbols") or {}, [], {"buy": 0, "sell": 0, "hold": 0}
+    for mint, d in decisions.items():
+        action = d.get("action") if d.get("action") in counts else "hold"
+        counts[action] += 1
+        reasons = d.get("reasons") or []
+        rows.append({"mint": mint, "symbol": symbols.get(mint, mint[:8]),
+                     "action": action,
+                     "reasoning": reasons[0] if reasons else "AI gave no reasoning",
+                     "confidence": d.get("confidence"),
+                     "size_pct_of_cash": d.get("size_pct_of_cash"),
+                     "sell_pct_of_position": d.get("sell_pct_of_position"),
+                     "risks": d.get("missing_or_risk") or [],
+                     "execution": d.get("execution")})
+    first = next(iter(decisions.values()))
+    return {"model": name, "model_id": first.get("model_id"),
+            "timestamp": legacy.get("last_round_at"),
+            "summary": " · ".join(f"{a} {counts[a]}" for a in counts),
+            "decisions": rows}
+
+def last_ai_decisions_html(st: dict) -> str:
+    out = "<h2>Last AI decisions</h2>"
+    for name in AI_MODELS:
+        rec = _last_ai_decision(st, name)
+        out += f"<section><h3>{html.escape(name)}</h3>"
+        if not rec:
+            out += "<p>No AI decision round recorded yet.</p></section>"
+            continue
+        out += (f"<p>{html.escape(str(rec.get('timestamp') or 'timestamp unknown'))}"
+                f" · {html.escape(str(rec.get('summary') or ''))}</p>"
+                "<table><tr><th>Token</th><th>Action</th><th>Reasoning</th></tr>")
+        for d in rec.get("decisions") or []:
+            details = []
+            if d.get("size_pct_of_cash") is not None:
+                details.append(f"size {d['size_pct_of_cash']}% of cash")
+            if d.get("sell_pct_of_position") is not None:
+                details.append(f"sell {d['sell_pct_of_position']}% of position")
+            if d.get("confidence") is not None:
+                details.append(f"confidence {d['confidence']}")
+            if d.get("execution"):
+                details.append(str(d["execution"]))
+            if d.get("risks"):
+                details.append("risks: " + ", ".join(str(x) for x in d["risks"]))
+            reasoning = html.escape(str(d.get("reasoning") or "AI gave no reasoning"))
+            if details:
+                reasoning += f"<br><small>{html.escape(' · '.join(details))}</small>"
+            out += (f"<tr><td title=\"{html.escape(str(d.get('mint', '')), quote=True)}\">"
+                    f"{html.escape(str(d.get('symbol') or d.get('mint', '')[:8]))}</td>"
+                    f"<td>{html.escape(str(d.get('action', 'hold')).upper())}</td>"
+                    f"<td>{reasoning}</td></tr>")
+        out += "</table></section>"
+    return out
+
+def paper_live_html(st: dict | None = None) -> str:
+    if st is None:
+        try:
+            st=json.loads((Path(__file__).parent/"output"/"paper_live_state.json").read_text())
+        except Exception:
+            return "<h2>Live paper trades (real prices, virtual $)</h2><p>No cycle yet — first runs on startup.</p>"
     _b=st.get('ai_budget') or {}
     _per_key=_b.get('used_by_key') or {}
     _keys=" · ".join(f"{k} {v}/{_b.get('limit_per_key',48)}" for k,v in _per_key.items() if k in (_b.get('slots') or ['key1']))
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>AI autonomous GLM/Nemotron (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests today{(' ('+_keys+')') if _keys else ''}.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · GLM/Nemotron AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>"
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>AI autonomous GLM/Nemotron (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests today{(' ('+_keys+')') if _keys else ''}.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · GLM/Nemotron AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st)
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"
@@ -72,7 +141,7 @@ def page(tab: str) -> bytes:
     body = live_html() if tab == "live" else paper_html()
     return f"""<!doctype html><html><head><meta charset=utf-8><meta http-equiv="refresh" content="60"><title>Memecoin Research Desk</title>
 <style>body{{font-family:system-ui;margin:2rem;background:#111;color:#eee}}table{{border-collapse:collapse}}
-td,th{{border:1px solid #444;padding:4px 8px}}.warn{{background:#7a1f1f;padding:1rem;border-radius:8px}}
+td,th{{border:1px solid #444;padding:4px 8px;overflow-wrap:anywhere}}.warn{{background:#7a1f1f;padding:1rem;border-radius:8px}}
 .warn2{{background:#1f4d7a;padding:1rem;border-radius:8px}}nav a{{color:#8cf;margin-right:1rem;font-size:1.1rem}}
 nav a.on{{font-weight:bold;text-decoration:none;color:#fff}}</style></head>
 <body><h1>Memecoin Dual-Model Research Desk</h1>
