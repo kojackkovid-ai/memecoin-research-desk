@@ -1,4 +1,4 @@
-import io, json, os, sys, tempfile, unittest
+import io, json, os, sys, tempfile, unittest, urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +9,7 @@ from desk import (Snapshot, AnalystAdapter, ReviewerAdapter, DailyBudget,
 
 MINT = "So11111111111111111111111111111111111111112"
 FAKE_KEY = "sk-or-test-not-a-real-key"
+FAKE_KEY2 = "sk-or-test-second-not-a-real-key"
 PORTFOLIO = {"model": "GLM 5.3 analyst", "cash_usd": 80.0, "equity_usd": 97.5,
              "start_usd": 100.0, "realized_pnl_usd": 0.0,
              "open_positions": [{"mint": MINT, "symbol": "TEST", "qty": 10,
@@ -51,6 +52,7 @@ def buy_decision(size=10, token=MINT, reasoning="liquid enough, small size"):
 class TestAIAutonomousAdapter(unittest.TestCase):
     def setUp(self):
         p = patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY}); p.start(); self.addCleanup(p.stop)
+        os.environ.pop("OPENROUTER_API_KEY_2", None)  # rotation tests opt in explicitly
     def test_model_ids(self):
         self.assertEqual(ANALYST_MODEL, "z-ai/glm-5.3:free")
         self.assertEqual(REVIEWER_MODEL, "nvidia/nemotron-3.5-super-vl:free")
@@ -146,7 +148,9 @@ class TestAIAutonomousAdapter(unittest.TestCase):
         b = DailyBudget(1, {"date": "2026-12-26", "used": 1})
         self.assertFalse(b.try_consume(datetime(2026, 12, 26, 23, tzinfo=timezone.utc)))
         self.assertTrue(b.try_consume(datetime(2026, 12, 27, 0, 1, tzinfo=timezone.utc)))
-        self.assertEqual(b.to_dict(), {"date": "2026-12-27", "used": 1, "limit": 1})
+        self.assertEqual(b.to_dict(), {"date": "2026-12-27", "used": 1, "limit": 1,
+                                       "limit_per_key": 1, "slots": ["key1"],
+                                       "used_by_key": {"key1": 1, "key2": 0}})
     def test_api_failure_and_bad_json_hold_labeled(self):
         def boom(req, timeout=None): raise OSError("down")
         d = AnalystAdapter().decide_autonomous(
@@ -176,9 +180,107 @@ class TestAIAutonomousAdapter(unittest.TestCase):
         self.assertEqual(sell["sell_pct_of_position"], 50.0)
         self.assertIn("pnl_usd", sell)
 
+class TestKeyRotation(unittest.TestCase):
+    def setUp(self):
+        p = patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY,
+                                    "OPENROUTER_API_KEY_2": FAKE_KEY2})
+        p.start(); self.addCleanup(p.stop)
+    def auths(self, calls):
+        return [c.headers["Authorization"] for c in calls]
+    def test_key1_used_first_key2_untouched(self):
+        calls = []
+        budget = DailyBudget(48)
+        d = AnalystAdapter().decide_autonomous(
+            [(MINT, "TEST", snap())], PORTFOLIO, budget=budget,
+            opener=ai_opener(buy_decision(), calls))[MINT]
+        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}"])
+        self.assertIn("key1", d["mode"])
+        self.assertEqual(budget.used_by_key, {"key1": 1, "key2": 0})
+        self.assertEqual(budget.limit, 96)          # 48/key x 2 keys
+        self.assertEqual(budget.remaining(), 95)
+        self.assertNotIn(FAKE_KEY, json.dumps(d))
+        self.assertNotIn(FAKE_KEY2, json.dumps(budget.to_dict()))
+    def test_rotates_to_key2_when_key1_budget_spent(self):
+        calls = []
+        budget = DailyBudget(2)                     # 2/key, 4 total
+        for _ in range(3):
+            d = AnalystAdapter().decide_autonomous(
+                [(MINT, "TEST", snap())], PORTFOLIO, budget=budget,
+                opener=ai_opener(buy_decision(), calls))[MINT]
+        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}"] * 2
+                         + [f"Bearer {FAKE_KEY2}"])
+        self.assertIn("key2", d["mode"])
+        self.assertEqual(budget.used_by_key, {"key1": 2, "key2": 1})
+        self.assertEqual((budget.used, budget.limit), (3, 4))
+    def test_rotates_to_key2_on_429_and_marks_key1_exhausted(self):
+        calls = []
+        def opener(req, timeout=None):
+            calls.append(req)
+            if req.headers["Authorization"] == f"Bearer {FAKE_KEY}":
+                raise urllib.error.HTTPError(req.full_url, 429, "rate", {}, None)
+            return ai_opener(buy_decision())(req, timeout=timeout)
+        budget = DailyBudget(48)
+        d = AnalystAdapter().decide_autonomous(
+            [(MINT, "TEST", snap())], PORTFOLIO, budget=budget, opener=opener)[MINT]
+        self.assertEqual(d["action"], "buy")        # key2 saved the round
+        self.assertIn("key2", d["mode"])
+        self.assertEqual(self.auths(calls),
+                         [f"Bearer {FAKE_KEY}", f"Bearer {FAKE_KEY2}"])
+        self.assertEqual(budget.used_by_key, {"key1": 48, "key2": 1})
+        # next round goes straight to key2, no wasted key1 call
+        calls.clear()
+        AnalystAdapter().decide_autonomous(
+            [(MINT, "TEST", snap())], PORTFOLIO, budget=budget,
+            opener=ai_opener(buy_decision(), calls))
+        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY2}"])
+    def test_all_keys_429_or_budget_spent_holds(self):
+        def always429(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 429, "rate", {}, None)
+        budget = DailyBudget(48)
+        d = AnalystAdapter().decide_autonomous(
+            [(MINT, "TEST", snap())], PORTFOLIO, budget=budget, opener=always429)[MINT]
+        self.assertEqual(d["action"], "hold")
+        self.assertIn("429 on all keys", d["mode"])
+        self.assertEqual(budget.used_by_key, {"key1": 48, "key2": 48})
+        calls = []
+        d2 = AnalystAdapter().decide_autonomous(
+            [(MINT, "TEST", snap())], PORTFOLIO, budget=budget,
+            opener=ai_opener(buy_decision(), calls))[MINT]
+        self.assertEqual(calls, [])                 # no call once both spent
+        self.assertEqual(d2["action"], "hold")
+        self.assertIn("budget exhausted 96/96", d2["mode"])
+    def test_legacy_state_loads_as_key1_and_resets_per_key(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        b = DailyBudget(48, {"date": today, "used": 48, "limit": 48})
+        self.assertEqual(b.used_by_key, {"key1": 48, "key2": 0})
+        self.assertEqual(b.acquire(slots=["key1", "key2"]), "key2")
+        b2 = DailyBudget(48, b.to_dict())
+        self.assertEqual(b2.used_by_key, {"key1": 48, "key2": 1})
+        nxt = datetime.now(timezone.utc) + timedelta(days=1)
+        self.assertEqual(b2.remaining(nxt, ["key1", "key2"]), 96)  # UTC reset
+
+    def test_cycle_with_both_keys_reports_96_budget_no_key_leak(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        state, log = Path(tmp.name) / "state.json", Path(tmp.name) / "log.jsonl"
+        cfg = {"public_address": "", "rpc_url": "http://x", "watch_tokens": [MINT],
+               "ai_daily_budget": 48, "ai_autonomous_interval_minutes": 0}
+        calls = []
+        e = paper_live.run_cycle(cfg=cfg, state_path=state, log_path=log,
+            fetch=lambda mint, opener=None: snap(),
+            enrich_fn=lambda sn, m, r, opener=None: sn,
+            trending=lambda opener=None: [],
+            ai_opener=ai_opener(buy_decision(size=10), calls))
+        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}"] * 2)
+        self.assertEqual(e["ai_budget"]["limit"], 96)
+        self.assertEqual(e["ai_budget"]["used_by_key"], {"key1": 2, "key2": 0})
+        self.assertEqual(e["ai_autonomous"]["key_slots"], ["key1", "key2"])
+        for text in (state.read_text(), log.read_text()):
+            self.assertNotIn(FAKE_KEY, text); self.assertNotIn(FAKE_KEY2, text)
+
 class TestFourModelCycle(unittest.TestCase):
     def setUp(self):
         p = patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY}); p.start(); self.addCleanup(p.stop)
+        os.environ.pop("OPENROUTER_API_KEY_2", None)  # rotation tests opt in explicitly
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name) / "state.json"
         self.log = Path(self.tmp.name) / "log.jsonl"

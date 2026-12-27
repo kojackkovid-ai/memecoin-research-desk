@@ -10,9 +10,11 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
     Full snapshots + own portfolio in one batched OpenRouter-free call per
     model per decision round; the model decides buy/sell/hold + size with
     reasoning. NO rubric entry/exit gates for these two. Rounds paced by
-    ai_autonomous_interval_minutes (default 30) under the shared daily budget
-    guard (48 req/day); between rounds they hold. No key / AI disabled ->
-    clearly-labeled MOCK fallback on the rubric. Key: env OPENROUTER_API_KEY.
+    ai_autonomous_interval_minutes (default 30) under the per-key daily
+    budget guard (48 req/day/key, 96 with both keys); between rounds they
+    hold. No key / AI disabled -> clearly-labeled MOCK fallback on the
+    rubric. Keys: env OPENROUTER_API_KEY, then OPENROUTER_API_KEY_2 once
+    key1's budget is spent or it returns 429.
   ALL FOUR, hard safety: take-profit paper-sell at +50% vs entry and
   stop-loss at -30% (config take_profit_pct/stop_loss_pct), checked every
   cycle BEFORE any model decision, and a TP/SL close is never re-bought in
@@ -25,8 +27,8 @@ import fcntl, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
-                  TAKE_PROFIT_PCT, STOP_LOSS_PCT, AI_DAILY_BUDGET,
-                  AI_AUTONOMOUS_INTERVAL_MINUTES)
+                  openrouter_keys, TAKE_PROFIT_PCT, STOP_LOSS_PCT,
+                  AI_DAILY_BUDGET, AI_AUTONOMOUS_INTERVAL_MINUTES)
 import live as live_mod
 from live import fetch_market_snapshot, load_config, rpc_read, _get_json, validate_public_address
 
@@ -208,7 +210,10 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     # 4) GLM/Nemotron: AI-autonomous rounds (or labeled mock fallback)
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
-    key_present = bool(os.environ.get("OPENROUTER_API_KEY"))
+    key_slots = [slot for slot, _, _ in openrouter_keys()]
+    key_present = bool(key_slots)
+    if key_slots:
+        budget.set_slots(key_slots)
     round_due = {}
     for a in ai_adapters:
         last = (ai_state.get(a.name) or {}).get("last_round_at")
@@ -218,7 +223,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             age_min = None
         round_due[a.name] = age_min is None or age_min >= interval_min
     # fair fight: only start a real AI round if BOTH models can call
-    budget_ok = budget.remaining(now_dt) >= len(ai_adapters)
+    budget_ok = budget.remaining(now_dt, key_slots or None) >= len(ai_adapters)
     ai_round_ran = False
     for a in ai_adapters:
         led = ledgers[a.name]
@@ -296,7 +301,8 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
              "ai_budget": budget.to_dict(),
              "ai_autonomous": {"interval_minutes": interval_min,
                                "round_ran": ai_round_ran,
-                               "key_present": key_present}}
+                               "key_present": key_present,
+                               "key_slots": key_slots}}
     log_path.parent.mkdir(exist_ok=True)
     with open(log_path, "a") as f: f.write(json.dumps(entry) + "\n")
     return entry

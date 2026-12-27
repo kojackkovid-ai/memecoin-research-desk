@@ -5,7 +5,7 @@ No wallet, signing, transactions, real orders, or buy/sell alerts.
 Scores are a descriptive 0-100 rubric, NOT a probability of profit.
 """
 from __future__ import annotations
-import json, math, os, urllib.request
+import json, math, os, urllib.error, urllib.request
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,18 +17,29 @@ ENTRY_SCORE = 45           # paper-enter at score >= 45 (lowered 65->50->45, Dec
 EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
 TAKE_PROFIT_PCT = 50.0     # paper-sell at >= +50% vs entry price (configurable)
 STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
-# OpenRouter FREE models (Dec 26, 2026). Key from env OPENROUTER_API_KEY only —
+# OpenRouter FREE models (Dec 26, 2026). Keys from env only —
+# OPENROUTER_API_KEY (key1), then OPENROUTER_API_KEY_2 (key2) once key1's
+# daily budget is spent or OpenRouter returns 429 (John, Dec 26). Keys are
 # never stored in config/state/logs. GLM/Nemotron are AI-AUTONOMOUS paper
-# traders (John, Dec 26): full snapshots + portfolio in ONE batched call per
-# model per decision round, buy/sell/hold + size by their own reasoning, NO
-# rubric entry/exit gates. Free tier ~50 req/day, so rounds are paced by
-# AI_AUTONOMOUS_INTERVAL_MINUTES under a persisted daily budget guard.
+# traders: full snapshots + portfolio in ONE batched call per model per
+# decision round, buy/sell/hold + size by their own reasoning, NO rubric
+# entry/exit gates. Free tier ~50 req/day per key, so rounds are paced by
+# AI_AUTONOMOUS_INTERVAL_MINUTES under a persisted per-key daily budget
+# guard (48/key; 96/day total when both keys are set).
 # Astra/Grok stay rubric mocks, unchanged. TP/SL safety applies to all four.
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_KEY_ENVS = (("key1", "OPENROUTER_API_KEY"),
+                       ("key2", "OPENROUTER_API_KEY_2"))
 ANALYST_MODEL = "z-ai/glm-5.3:free"                    # GLM 5.3 (free)
 REVIEWER_MODEL = "nvidia/nemotron-3.5-super-vl:free"   # Nemotron 3.5 Super VL (free)
-AI_DAILY_BUDGET = 48       # requests/day across BOTH models (under 50 free cap)
-AI_AUTONOMOUS_INTERVAL_MINUTES = 30.0  # 30min rounds, 48/day budget caps at 24 rounds
+AI_DAILY_BUDGET = 48       # requests/day PER KEY across both models (under 50 free cap)
+AI_AUTONOMOUS_INTERVAL_MINUTES = 30.0  # 30min rounds; 48/key caps at 24 rounds/key
+
+def openrouter_keys() -> list[tuple[str, str, str]]:
+    """[(slot, env_name, value)] for keys present in env, key1 first.
+    Values are used for the Authorization header only — never logged."""
+    return [(slot, env, os.environ[env]) for slot, env in OPENROUTER_KEY_ENVS
+            if os.environ.get(env)]
 
 def decision_for(score: int) -> str:
     return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
@@ -98,49 +109,93 @@ class MockAdapter:
         return self.rubric_assessment(s)
 
 class DailyBudget:
-    """Persisted daily request guard shared by both AI models.
+    """Persisted daily request guard shared by both AI models, PER KEY.
 
-    Counts ATTEMPTS (a failed call may still count against the free cap).
-    Resets on UTC date change. Serializes to/from plain dict for state file.
+    limit is requests/day for EACH key (48); with key1+key2 set the total
+    is 96/day. Key1 is spent first; key2 only once key1's budget is gone
+    or a 429 marks it exhausted for the day. Counts ATTEMPTS (a failed
+    call may still count against the free cap). Resets on UTC date change.
+    Serializes to/from plain dict for the state file; the pre-rotation
+    state format {"date", "used", "limit"} loads as key1 usage.
     """
     def __init__(self, limit: int = AI_DAILY_BUDGET, state: dict | None = None):
-        self.limit = max(0, int(limit))
+        self.limit_per_key = max(0, int(limit))
         state = state or {}
         self.date = state.get("date")
-        self.used = int(state.get("used", 0))
+        by_key = state.get("used_by_key")
+        if isinstance(by_key, dict):
+            self.used_by_key = {slot: int(by_key.get(slot, 0))
+                                for slot, _ in OPENROUTER_KEY_ENVS}
+        else:  # legacy single-key state: all usage was on key1
+            self.used_by_key = {"key1": int(state.get("used", 0)), "key2": 0}
+        slots = state.get("slots")
+        self.slots = [s for s in slots if s in self.used_by_key] \
+            if isinstance(slots, list) and slots else ["key1"]
+    @property
+    def used(self) -> int:
+        return sum(self.used_by_key.get(s, 0) for s in self.slots)
+    @property
+    def limit(self) -> int:
+        return self.limit_per_key * len(self.slots)
+    def set_slots(self, slots):
+        slots = [s for s in (slots or []) if s in self.used_by_key]
+        if slots:
+            self.slots = slots
     def _roll(self, now: datetime):
         today = now.astimezone(timezone.utc).date().isoformat()
         if self.date != today:
-            self.date, self.used = today, 0
-    def try_consume(self, now: datetime | None = None) -> bool:
+            self.date = today
+            self.used_by_key = {slot: 0 for slot, _ in OPENROUTER_KEY_ENVS}
+    def acquire(self, now: datetime | None = None, slots=None) -> str | None:
+        """Consume one request from the first slot (key1, then key2) that
+        still has budget. Returns the slot used, or None if all spent."""
         self._roll(now or datetime.now(timezone.utc))
-        if self.used >= self.limit:
-            return False
-        self.used += 1
-        return True
-    def remaining(self, now: datetime | None = None) -> int:
+        for slot in (slots or self.slots):
+            if slot in self.used_by_key and \
+                    self.used_by_key[slot] < self.limit_per_key:
+                self.used_by_key[slot] += 1
+                return slot
+        return None
+    def try_consume(self, now: datetime | None = None, slots=None) -> bool:
+        if slots is None:
+            slots = [slot for slot, _, _ in openrouter_keys()] or ["key1"]
+        self.set_slots(slots)
+        return self.acquire(now, slots) is not None
+    def mark_exhausted(self, slot: str, now: datetime | None = None):
+        """429 from OpenRouter: treat that key as spent for today."""
         self._roll(now or datetime.now(timezone.utc))
-        return max(0, self.limit - self.used)
+        if slot in self.used_by_key:
+            self.used_by_key[slot] = max(self.used_by_key[slot],
+                                         self.limit_per_key)
+    def remaining(self, now: datetime | None = None, slots=None) -> int:
+        self._roll(now or datetime.now(timezone.utc))
+        if slots:
+            self.set_slots(slots)
+        return sum(max(0, self.limit_per_key - self.used_by_key[s])
+                   for s in self.slots)
     def to_dict(self) -> dict:
         self._roll(datetime.now(timezone.utc))
-        return {"date": self.date, "used": self.used, "limit": self.limit}
+        return {"date": self.date, "used": self.used, "limit": self.limit,
+                "limit_per_key": self.limit_per_key, "slots": list(self.slots),
+                "used_by_key": dict(self.used_by_key)}
 
 class OpenRouterAdapter(MockAdapter):
     """AI-autonomous paper trader (GLM / Nemotron).
 
-    When OPENROUTER_API_KEY is present, the model receives the FULL snapshot
+    When an OpenRouter key is present, the model receives the FULL snapshot
     of every watch token plus its own portfolio (cash, equity, positions with
     entry/current/unrealized, recent trades) in one batched call and decides
     buy/sell/hold + position size with reasoning per token. There are NO
     rubric entry/exit gates on this path: a token the rubric scores 10 can be
     bought and a rubric-85 holding can be sold, if the model so decides.
     Hard safety kept: paper only, TP/SL force-close (in the ledger/cycle),
-    shared daily budget guard, sizes clamped to available cash/position.
+    per-key daily budget guard, sizes clamped to available cash/position.
     No key (or AI disabled) -> clearly-labeled MOCK fallback on the rubric,
     so the local desk keeps running and the log says it is not AI.
     Key present but budget exhausted / API failure -> HOLD, labeled; the
     rubric never silently trades in the AI's place.
-    Key: env OPENROUTER_API_KEY only. Never stored, logged, or returned.
+    Keys: env OPENROUTER_API_KEY, then OPENROUTER_API_KEY_2 once key1's
+    budget is spent or it returns 429. Never stored, logged, or returned.
     assess() remains rubric-only research scoring for replay/live tabs and
     never spends AI budget.
     """
@@ -188,23 +243,43 @@ class OpenRouterAdapter(MockAdapter):
         """One batched AI decision round. items=[(mint, symbol, Snapshot)]."""
         if not ai_enabled:
             return self.mock_fallback_decisions(items, "AI disabled in config")
-        key = os.environ.get("OPENROUTER_API_KEY")
-        if not key:
+        keys = openrouter_keys()
+        if not keys:
             return self.mock_fallback_decisions(items, "no OPENROUTER_API_KEY in env")
         now = now or datetime.now(timezone.utc)
-        if budget is not None and not budget.try_consume(now):
+        slots = [slot for slot, _, _ in keys]
+        if budget is not None:
+            budget.set_slots(slots)
+        tried_any = False
+        for slot, _env, key in keys:  # key1 first; key2 on budget/429
+            if budget is not None and budget.acquire(now, [slot]) is None:
+                continue  # this key's daily budget is spent; rotate
+            tried_any = True
+            try:
+                return self._call_autonomous(items, portfolio, key,
+                                             opener=opener, key_slot=slot)
+            except Exception as e:
+                if getattr(e, "code", None) == 429 or \
+                        getattr(e, "status", None) == 429:
+                    if budget is not None:
+                        budget.mark_exhausted(slot, now)
+                    continue  # rate-limited key: rotate to the next one
+                # HTTP, timeout, bad JSON: hold, labeled
+                return self.hold_decisions(
+                    items,
+                    f"MOCK fallback (OpenRouter failed: {type(e).__name__}) — holding, no rubric trade",
+                    "AI call failed; holding this round rather than trading on the rubric")
+        if tried_any:  # every key returned 429
             return self.hold_decisions(
                 items,
-                f"AI unavailable (OpenRouter daily budget exhausted {budget.used}/{budget.limit}) — holding",
-                "daily AI budget exhausted; holding until reset, no rubric fallback trade")
-        try:
-            return self._call_autonomous(items, portfolio, key, opener=opener)
-        except Exception as e:  # HTTP, timeout, bad JSON: hold, labeled
-            return self.hold_decisions(
-                items,
-                f"MOCK fallback (OpenRouter failed: {type(e).__name__}) — holding, no rubric trade",
-                "AI call failed; holding this round rather than trading on the rubric")
-    def _call_autonomous(self, items, portfolio: dict, key: str, opener=None) -> dict:
+                "MOCK fallback (OpenRouter failed: HTTPError 429 on all keys) — holding, no rubric trade",
+                "all OpenRouter keys rate-limited; holding this round rather than trading on the rubric")
+        return self.hold_decisions(
+            items,
+            f"AI unavailable (OpenRouter daily budget exhausted {budget.used}/{budget.limit}) — holding",
+            "daily AI budget exhausted; holding until reset, no rubric fallback trade")
+    def _call_autonomous(self, items, portfolio: dict, key: str, opener=None,
+                         key_slot: str = "key1") -> dict:
         payload = {
             "portfolio": portfolio,
             "tokens": [{"mint": mint, "symbol": symbol, "snapshot": asdict(snap)}
@@ -258,14 +333,14 @@ class OpenRouterAdapter(MockAdapter):
             d = by_token.get(mint)
             if not d:
                 out[mint] = self._assessment(
-                    "hold", f"AI autonomous ({self.model_id} via OpenRouter free)",
+                    "hold", f"AI autonomous ({self.model_id} via OpenRouter free, {key_slot})",
                     "AI returned no decision for this token; holding")
                 continue
             action = str(d.get("action", "hold")).lower().strip()
             if action not in ("buy", "sell", "hold"):
                 action = "hold"
             out[mint] = self._assessment(
-                action, f"AI autonomous ({self.model_id} via OpenRouter free)",
+                action, f"AI autonomous ({self.model_id} via OpenRouter free, {key_slot})",
                 d.get("reasoning") or "AI gave no reasoning",
                 risks=d.get("risks") if isinstance(d.get("risks"), list) else [],
                 size_pct=num(d.get("size_pct_of_cash"), 0, 100, 0.0) if action == "buy" else None,
@@ -292,7 +367,7 @@ def make_adapters(cfg: dict | None = None) -> list:
     """4 models, separate $100 paper ledger each (John, Dec 26 2026):
     Astra + Grok rubric mocks unchanged; GLM + Nemotron AI-autonomous
     (own buy/sell/hold + size reasoning, no rubric gates) when a key is set.
-    Only the AI pair can spend the shared daily AI budget."""
+    Only the AI pair can spend the per-key daily AI budget."""
     cfg = cfg or {}
     return [AstraAdapter(), GrokAdapter(),
             AnalystAdapter(cfg.get("ai_analyst_model") or ANALYST_MODEL),

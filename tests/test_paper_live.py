@@ -18,7 +18,9 @@ class TestPaperLive(unittest.TestCase):
     def setUp(self):
         # AI adapters must never call the real API from tests: no key -> mock fallback
         self._saved_key = os.environ.pop("OPENROUTER_API_KEY", None)
+        self._saved_key2 = os.environ.pop("OPENROUTER_API_KEY_2", None)
         self.addCleanup(lambda: self._saved_key and os.environ.__setitem__("OPENROUTER_API_KEY", self._saved_key))
+        self.addCleanup(lambda: self._saved_key2 and os.environ.__setitem__("OPENROUTER_API_KEY_2", self._saved_key2))
         self.tmp = tempfile.TemporaryDirectory()
         self.state = Path(self.tmp.name) / "state.json"
         self.log = Path(self.tmp.name) / "log.jsonl"

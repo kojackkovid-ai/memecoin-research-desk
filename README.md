@@ -89,14 +89,19 @@ weighted-average entry); sells can be partial (% of position).
 Hard safety kept for all four: paper only, take-profit +50% / stop-loss -30%
 force-close checked every 5-min cycle before any decision (never re-bought
 the same cycle), 0.25% fee + slippage, sizes clamped to cash/position.
-Budget: free tier is ~50 requests/day, so AI rounds are paced by
+Budget: free tier is ~50 requests/day per key, so AI rounds are paced by
 `ai_autonomous_interval_minutes` (default 30, budget-capped) under the
-shared daily budget guard `ai_daily_budget` (48, persisted, counts attempts,
-resets UTC); between rounds the AI models hold. A round only starts if both
-models can call. Budget exhausted / API failure -> hold, labeled, never a
-silent rubric trade. No key / AI disabled -> clearly-labeled **MOCK fallback**
-on the rubric so the local desk keeps running.
-Key: set `OPENROUTER_API_KEY` in the environment only (local cron env and/or
-Render env var, `sync: false` in render.yaml). Never put it in config.json,
-state, or logs — the code never stores or prints it. Model IDs configurable:
-`ai_analyst_model` / `ai_reviewer_model` in config.json.
+per-key daily budget guard `ai_daily_budget` (48/key, persisted per key,
+counts attempts, resets UTC); between rounds the AI models hold. A round
+only starts if both models can call. Budget exhausted / API failure ->
+hold, labeled, never a silent rubric trade. No key / AI disabled ->
+clearly-labeled **MOCK fallback** on the rubric so the local desk keeps
+running.
+Keys: set `OPENROUTER_API_KEY` in the environment only (local cron env
+and/or Render env var, `sync: false` in render.yaml). Optionally set
+`OPENROUTER_API_KEY_2` (second account/key): key1 is used until its
+48/day budget is spent or OpenRouter returns 429, then calls rotate to
+key2 — 96 requests/day total with both keys. Never put keys in
+config.json, state, or logs — the code never stores or prints them (only
+the slot name key1/key2 appears in decision modes). Model IDs
+configurable: `ai_analyst_model` / `ai_reviewer_model` in config.json.
