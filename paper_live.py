@@ -3,25 +3,30 @@
 
 Polls watch tokens + DexScreener trending (boosted) Solana tokens, enriches
 snapshots with read-only on-chain mint/freeze authority + top-10 concentration
-(public RPC allowlist in live.py), scores rubric every cycle with 4 models (Astra/Grok mocks kept + GLM 5.3 / Nemotron AI)
-(OpenRouter FREE AI review only on rubric entry candidates >=50, daily budget
-guard 40 req, key from env OPENROUTER_API_KEY only, labeled mock fallback), and takes
-PAPER entries/exits per existing desk rules:
-  score >= 50 -> paper-enter (20% of cash, 0.25% fee + slippage)
-  score <  40 -> paper-exit/watch
-  price >= entry +50% -> take-profit paper-sell (config: take_profit_pct)
-  price <= entry -30% -> stop-loss paper-sell (config: stop_loss_pct)
-TP/SL checked before score rules; realized P&L recorded on every close.
-Separate persistent $100 virtual ledger per model. No wallet, no keys, no
-signing, no real orders — ever. State: output/paper_live_state.json
-Append-only log: output/paper_live_log.jsonl
+(public RPC allowlist in live.py), then trades FOUR separate $100 paper ledgers:
+  Astra analyst + Grok reviewer: rubric mocks, unchanged
+    score >= 50 -> paper-enter (20% of cash) · score < 40 -> paper-exit
+  GLM 5.3 analyst + Nemotron reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
+    Full snapshots + own portfolio in one batched OpenRouter-free call per
+    model per decision round; the model decides buy/sell/hold + size with
+    reasoning. NO rubric entry/exit gates for these two. Rounds paced by
+    ai_autonomous_interval_minutes (default 90) under the shared daily budget
+    guard (40 req/day); between rounds they hold. No key / AI disabled ->
+    clearly-labeled MOCK fallback on the rubric. Key: env OPENROUTER_API_KEY.
+  ALL FOUR, hard safety: take-profit paper-sell at +50% vs entry and
+  stop-loss at -30% (config take_profit_pct/stop_loss_pct), checked every
+  cycle BEFORE any model decision, and a TP/SL close is never re-bought in
+  the same cycle. 0.25% fee + slippage on every fill; realized P&L on close.
+No wallet, no keys, no signing, no real orders — ever.
+State: output/paper_live_state.json · Append-only log: output/paper_live_log.jsonl
 """
 from __future__ import annotations
 import fcntl, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
-                  TAKE_PROFIT_PCT, STOP_LOSS_PCT, AI_DAILY_BUDGET, AI_COOLDOWN_HOURS)
+                  TAKE_PROFIT_PCT, STOP_LOSS_PCT, AI_DAILY_BUDGET,
+                  AI_AUTONOMOUS_INTERVAL_MINUTES)
 import live as live_mod
 from live import fetch_market_snapshot, load_config, rpc_read, _get_json, validate_public_address
 
@@ -102,11 +107,35 @@ def save_state(state: dict, path: Path = STATE):
     with os.fdopen(fd, "w") as f: json.dump(state, f, indent=2)
     os.replace(tmp, path)
 
+def _portfolio(led: PaperLedger, state: dict) -> dict:
+    """What an AI-autonomous model sees of its own ledger."""
+    prices = state["last_prices"]
+    positions = []
+    for mint, pos in led.positions.items():
+        cur = prices.get(mint, pos["entry_price"])
+        positions.append({
+            "mint": mint, "symbol": state["symbols"].get(mint, mint[:8]),
+            "qty": pos["qty"], "entry_price_usd": pos["entry_price"],
+            "current_price_usd": cur, "cost_usd": round(pos["cost"], 2),
+            "current_value_usd": round(pos["qty"] * cur, 2),
+            "unrealized_pct": round((cur / pos["entry_price"] - 1) * 100, 2)
+                              if pos["entry_price"] else None})
+    closed = [t for t in led.trades if "pnl_usd" in t]
+    return {"model": led.model, "cash_usd": round(led.cash, 2),
+            "equity_usd": round(led.equity(prices), 2), "start_usd": led.start,
+            "realized_pnl_usd": round(sum(t["pnl_usd"] for t in closed), 2),
+            "open_positions": positions,
+            "recent_trades": led.trades[-10:],
+            "take_profit_pct": led.take_profit_pct,
+            "stop_loss_pct": led.stop_loss_pct,
+            "note": "PAPER ONLY. TP/SL force-close regardless of your decision."}
+
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
               fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
-              ai_opener=None) -> dict:
+              ai_opener=None, now_dt: datetime | None = None) -> dict:
     cfg = cfg or load_config()
     state = load_state(state_path)
+    state.pop("ai_cache", None)  # pre-autonomous verdict cache, obsolete
     watch = list(dict.fromkeys(list(cfg.get("watch_tokens", [])) + state.get("watch_tokens", [])))
     errors, added = [], []
     # trending refresh: add liquid newcomers up to MAX_WATCH
@@ -121,57 +150,141 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
         except Exception as e:
             errors.append(f"trending {mint[:8]}: {type(e).__name__}")
     adapters = make_adapters(cfg)
-    # Astra/Grok ledgers preserved as-is; GLM/Nemotron ledgers are added
-    # fresh ($100) by the setdefault below on first cycle after this change.
+    rubric_adapters = [a for a in adapters if not getattr(a, "autonomous", False)]
+    ai_adapters = [a for a in adapters if getattr(a, "autonomous", False)]
     budget = DailyBudget(int(cfg.get("ai_daily_budget", AI_DAILY_BUDGET)),
                          state.get("ai_budget"))
-    ai_cache = state.setdefault("ai_cache", {})
-    ai_enabled = cfg.get("ai_review", True)
+    ai_enabled = bool(cfg.get("ai_review", True))
+    interval_min = float(cfg.get("ai_autonomous_interval_minutes",
+                                 AI_AUTONOMOUS_INTERVAL_MINUTES))
     tp = float(cfg.get("take_profit_pct", TAKE_PROFIT_PCT))
     sl = float(cfg.get("stop_loss_pct", STOP_LOSS_PCT))
     ledgers = {n: ledger_from_dict(d) for n, d in state["ledgers"].items()}
     for a in adapters: ledgers.setdefault(a.name, PaperLedger(a.name))
     for led in ledgers.values():  # config wins, so thresholds stay tunable live
         led.take_profit_pct, led.stop_loss_pct = tp, sl
-    now = datetime.now(timezone.utc).isoformat()
-    rows, actions = [], []
+    now_dt = now_dt or datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    # 1) collect valid snapshots
+    valid: dict[str, tuple[str, Snapshot]] = {}
+    rejected: dict[str, dict] = {}
     for mint in watch:
         try:
             snap = snaps.get(mint) or fetch(mint, opener=opener)
             symbol = snap.token
             snap = enrich_fn(snap, mint, cfg.get("rpc_url", live_mod.DEFAULT_RPC), opener=opener)
             snap.token = mint  # ledger key = mint, stable across symbol changes
-            errs = snap.validate(datetime.now(timezone.utc))
+            errs = snap.validate(now_dt)
             if errs:
-                rows.append({"mint": mint, "symbol": symbol, "rejected": errs}); continue
+                rejected[mint] = {"mint": mint, "symbol": symbol, "rejected": errs}; continue
             state["last_prices"][mint] = snap.price_usd
             state["symbols"][mint] = symbol
-            # Rubric every cycle; AI review only inside assess() for entry
-            # candidates (rubric >=50, not already held), budget-guarded.
-            assessments = [a.assess(snap, ai_review=bool(ai_enabled), budget=budget,
-                                    opener=ai_opener, cache=ai_cache,
-                                    cooldown_hours=float(cfg.get("ai_cooldown_hours", AI_COOLDOWN_HOURS)),
-                                    holding=mint in ledgers[a.name].positions)
-                           for a in adapters]
-            for a, assessment in zip(adapters, assessments):
-                led = ledgers[a.name]; before = len(led.trades)
-                # TP/SL first: a close here must not be re-bought this cycle
-                if not led.check_take_profit_stop_loss(snap, now):
-                    if assessment["decision"] == "paper-enter": led.enter(snap, now)
-                    elif assessment["decision"] == "paper-exit/watch": led.exit(snap, now, "score dropped")
-                if len(led.trades) > before:
-                    actions.append({**led.trades[-1], "symbol": symbol})
-                eq = led.equity(state["last_prices"]); led.peak = max(led.peak, eq)
-                if led.peak: led.max_drawdown = max(led.max_drawdown, (led.peak - eq) / led.peak)
-            rows.append({"mint": mint, "symbol": symbol, "price_usd": snap.price_usd,
-                         "liquidity_usd": snap.liquidity_usd, "volume_1h_usd": snap.volume_1h_usd,
-                         "top10_holder_pct": round(snap.top10_holder_pct, 2),
-                         "mint_authority_revoked": snap.mint_authority_revoked,
-                         "freeze_authority_revoked": snap.freeze_authority_revoked,
-                         "source": snap.source, "assessments": assessments,
-                         "models_agree": len({a["decision"] for a in assessments}) == 1})
+            valid[mint] = (symbol, snap)
         except Exception as e:
             errors.append(f"{mint[:8]}: {type(e).__name__}: {e}")
+    actions = []
+    def record(led, symbol, before):
+        if len(led.trades) > before:
+            actions.append({**led.trades[-1], "symbol": symbol})
+    # 2) TP/SL safety first, all four models, every cycle
+    tp_sl_closed = set()
+    for mint, (symbol, snap) in valid.items():
+        for a in adapters:
+            led = ledgers[a.name]; before = len(led.trades)
+            if led.check_take_profit_stop_loss(snap, now):
+                tp_sl_closed.add((a.name, mint)); record(led, symbol, before)
+    # 3) Astra/Grok: rubric rules, unchanged
+    assessments_by_mint: dict[str, dict[str, dict]] = {m: {} for m in valid}
+    for mint, (symbol, snap) in valid.items():
+        for a in rubric_adapters:
+            assessment = a.assess(snap)
+            assessments_by_mint[mint][a.name] = assessment
+            if (a.name, mint) in tp_sl_closed: continue
+            led = ledgers[a.name]; before = len(led.trades)
+            if assessment["decision"] == "paper-enter": led.enter(snap, now)
+            elif assessment["decision"] == "paper-exit/watch":
+                led.exit(snap, now, "score dropped")
+            record(led, symbol, before)
+    # 4) GLM/Nemotron: AI-autonomous rounds (or labeled mock fallback)
+    items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
+    ai_state = state.setdefault("ai_autonomous", {})
+    key_present = bool(os.environ.get("OPENROUTER_API_KEY"))
+    round_due = {}
+    for a in ai_adapters:
+        last = (ai_state.get(a.name) or {}).get("last_round_at")
+        try:
+            age_min = (now_dt - datetime.fromisoformat(last)).total_seconds() / 60 if last else None
+        except Exception:
+            age_min = None
+        round_due[a.name] = age_min is None or age_min >= interval_min
+    # fair fight: only start a real AI round if BOTH models can call
+    budget_ok = budget.remaining(now_dt) >= len(ai_adapters)
+    ai_round_ran = False
+    for a in ai_adapters:
+        led = ledgers[a.name]
+        if ai_enabled and key_present and not round_due[a.name]:
+            decisions = a.hold_decisions(
+                items,
+                f"AI autonomous ({a.model_id}) — between decision rounds, holding",
+                f"next AI decision round in ~{interval_min:g} min cadence; "
+                "TP/SL safety still checked every cycle")
+        elif ai_enabled and key_present and not budget_ok:
+            decisions = a.hold_decisions(
+                items,
+                f"AI unavailable (OpenRouter daily budget {budget.used}/{budget.limit}) — holding",
+                "not enough daily AI budget left for both models; holding, no rubric fallback trade")
+        else:
+            decisions = a.decide_autonomous(
+                items, _portfolio(led, state), budget=budget,
+                opener=ai_opener, now=now_dt, ai_enabled=ai_enabled)
+            if ai_enabled and key_present:
+                ai_round_ran = True
+                ai_state[a.name] = {"last_round_at": now, "decisions": decisions}
+        cash_at_decision = led.cash
+        for mint, symbol, snap in items:
+            d = decisions[mint]
+            assessments_by_mint[mint][a.name] = d
+            before = len(led.trades)
+            reasoning = (d.get("reasons") or [None])[0]
+            if d["action"] == "buy" and (a.name, mint) in tp_sl_closed:
+                d["execution"] = "skipped: TP/SL closed this cycle, no same-cycle re-buy"
+            elif d["action"] == "buy":
+                size_pct = d.get("size_pct_of_cash") or 0
+                is_ai = d["mode"].startswith("AI autonomous")
+                # AI sizes are % of cash at decision time; mock fallback keeps
+                # the old 20%-of-current-cash behavior per fill
+                base_cash = cash_at_decision if is_ai else led.cash
+                notional = base_cash * size_pct / 100.0
+                if not led.enter(snap, now, notional_usd=notional,
+                                 allow_add=is_ai, reason=reasoning,
+                                 size_pct_of_cash=size_pct):
+                    d["execution"] = "not filled (size/cash/position guard)"
+            elif d["action"] == "sell":
+                is_ai = d["mode"].startswith("AI autonomous")
+                fraction = (d.get("sell_pct_of_position") or 100.0) / 100.0
+                led.exit(snap, now,
+                         "AI autonomous sell" if is_ai else "mock fallback score dropped",
+                         fraction=fraction, reason=reasoning)
+            record(led, symbol, before)
+    # 5) drawdown bookkeeping + rows in watch order
+    for led in ledgers.values():
+        eq = led.equity(state["last_prices"]); led.peak = max(led.peak, eq)
+        if led.peak: led.max_drawdown = max(led.max_drawdown, (led.peak - eq) / led.peak)
+    rows = []
+    for mint in watch:
+        if mint in rejected:
+            rows.append(rejected[mint]); continue
+        if mint not in valid: continue
+        symbol, snap = valid[mint]
+        assessments = [assessments_by_mint[mint][a.name] for a in adapters]
+        rows.append({"mint": mint, "symbol": symbol, "price_usd": snap.price_usd,
+                     "liquidity_usd": snap.liquidity_usd, "volume_1h_usd": snap.volume_1h_usd,
+                     "top10_holder_pct": round(snap.top10_holder_pct, 2),
+                     "mint_authority_revoked": snap.mint_authority_revoked,
+                     "freeze_authority_revoked": snap.freeze_authority_revoked,
+                     "source": snap.source, "assessments": assessments,
+                     "models_agree": len({x.get("action") or x["decision"]
+                                          for x in assessments}) == 1})
     state["ai_budget"] = budget.to_dict()
     state.update({"watch_tokens": watch, "cycles": state.get("cycles", 0) + 1,
                   "last_cycle_at": now,
@@ -180,7 +293,10 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     summary = {n: l.summary(state["last_prices"]) for n, l in ledgers.items()}
     entry = {"ts": now, "simulated": True, "cycle": state["cycles"], "added_trending": added,
              "rows": rows, "actions": actions, "errors": errors, "ledgers": summary,
-             "ai_budget": budget.to_dict()}
+             "ai_budget": budget.to_dict(),
+             "ai_autonomous": {"interval_minutes": interval_min,
+                               "round_ran": ai_round_ran,
+                               "key_present": key_present}}
     log_path.parent.mkdir(exist_ok=True)
     with open(log_path, "a") as f: f.write(json.dumps(entry) + "\n")
     return entry
@@ -196,8 +312,10 @@ def main():
     print(f"=== PAPER ONLY cycle {e['cycle']} {e['ts']} ===")
     for r in e["rows"]:
         if "assessments" in r:
-            scores = " · ".join(f"{a['model']} {a['score']} ({a['decision']}, {a['mode']})"
-                                 for a in r["assessments"])
+            scores = " · ".join(
+                f"{a['model']} {a.get('action') or a['decision']}"
+                + (f" {a['score']}" if a.get("score") is not None else "")
+                + f" ({a['mode']})" for a in r["assessments"])
             print(f"{r['symbol']}: ${r['price_usd']:.8g} liq ${r['liquidity_usd']:,.0f} {scores}")
     for act in e["actions"]: print("ACTION:", json.dumps(act))
     if not e["actions"]: print("No paper entries/exits this cycle.")

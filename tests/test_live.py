@@ -95,7 +95,8 @@ class TestNoSigningSurface(unittest.TestCase):
     def test_config_example_has_no_secret_fields(self):
         cfg = json.loads((Path(__file__).parent.parent / "config.example.json").read_text())
         self.assertEqual(set(cfg), {"public_address", "rpc_url", "watch_tokens", "take_profit_pct", "stop_loss_pct",
-                          "ai_analyst_model", "ai_reviewer_model", "ai_daily_budget", "ai_cooldown_hours"})
+                          "ai_analyst_model", "ai_reviewer_model", "ai_daily_budget",
+                          "ai_autonomous_interval_minutes"})
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,20 +73,30 @@ Real prices, virtual money only — no wallet/keys/signing/orders.
 Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`
 (file lock prevents overlap; DexScreener/RPC public rate limits respected).
 
-## OpenRouter free AI review + 4 models (added Dec 26, 2026)
-Four models, separate $100 virtual ledger each: **Astra analyst** and
-**Grok reviewer** (original mocks, ledgers preserved) plus **GLM 5.3 analyst**
+## OpenRouter free AI-autonomous models + 4 ledgers (updated Dec 26, 2026)
+Four models, separate $100 virtual ledger each. **Astra analyst** and
+**Grok reviewer** are the original rubric mocks, unchanged (enter >=50 at
+20% of cash, exit <40; ledgers preserved). **GLM 5.3 analyst**
 (`z-ai/glm-5.3:free`) and **Nemotron reviewer**
-(`nvidia/nemotron-3.5-super-vl:free`) via OpenRouter free models.
-Rubric scores every cycle for all four; the AI pair is called ONLY on entry
-candidates (rubric >=50 and not already held), and the AI score then decides
-(veto <50 = no paper entry). Shared daily budget guard: 40 requests/day
-(`ai_daily_budget`, persisted in state, counts attempts, resets UTC) — under
-the ~50/day free cap. Verdicts cached 6h per token+model (`ai_cooldown_hours`)
-so a veto is not re-bought next cycle. No key / budget exhausted / API failure
--> clearly-labeled MOCK fallback on the rubric score.
+(`nvidia/nemotron-3.5-super-vl:free`) are **AI-autonomous**: each decision
+round, the model gets the full snapshot of every watch token plus its own
+portfolio (cash, equity, positions with entry/current/unrealized P&L, recent
+trades) in ONE batched OpenRouter call and decides **buy / sell / hold +
+position size with reasoning** per token. There are **no rubric entry/exit
+gates** for these two — they can buy a rubric-10 token or sell a rubric-85
+holding. Buys size as % of cash (adding to a held position allowed,
+weighted-average entry); sells can be partial (% of position).
+Hard safety kept for all four: paper only, take-profit +50% / stop-loss -30%
+force-close checked every 5-min cycle before any decision (never re-bought
+the same cycle), 0.25% fee + slippage, sizes clamped to cash/position.
+Budget: free tier is ~50 requests/day, so AI rounds are paced by
+`ai_autonomous_interval_minutes` (default 90 -> 32 calls/day) under the
+shared daily budget guard `ai_daily_budget` (40, persisted, counts attempts,
+resets UTC); between rounds the AI models hold. A round only starts if both
+models can call. Budget exhausted / API failure -> hold, labeled, never a
+silent rubric trade. No key / AI disabled -> clearly-labeled **MOCK fallback**
+on the rubric so the local desk keeps running.
 Key: set `OPENROUTER_API_KEY` in the environment only (local cron env and/or
 Render env var, `sync: false` in render.yaml). Never put it in config.json,
-state, or logs — the code never stores or prints it. Until the key is set, the
-AI ledgers run on labeled mock fallback. Model IDs configurable:
+state, or logs — the code never stores or prints it. Model IDs configurable:
 `ai_analyst_model` / `ai_reviewer_model` in config.json.

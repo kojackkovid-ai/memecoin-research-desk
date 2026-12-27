@@ -13,5 +13,5 @@
   "ai_analyst_model": "z-ai/glm-5.3:free",
   "ai_reviewer_model": "nvidia/nemotron-3.5-super-vl:free",
   "ai_daily_budget": 40,
-  "ai_cooldown_hours": 6
+  "ai_autonomous_interval_minutes": 90
 }

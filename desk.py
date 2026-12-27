@@ -18,13 +18,17 @@ EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
 TAKE_PROFIT_PCT = 50.0     # paper-sell at >= +50% vs entry price (configurable)
 STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
 # OpenRouter FREE models (Dec 26, 2026). Key from env OPENROUTER_API_KEY only —
-# never stored in config/state/logs. Free tier ~50 req/day, so AI review runs
-# ONLY on rubric entry candidates, under a persisted daily budget guard.
+# never stored in config/state/logs. GLM/Nemotron are AI-AUTONOMOUS paper
+# traders (John, Dec 26): full snapshots + portfolio in ONE batched call per
+# model per decision round, buy/sell/hold + size by their own reasoning, NO
+# rubric entry/exit gates. Free tier ~50 req/day, so rounds are paced by
+# AI_AUTONOMOUS_INTERVAL_MINUTES under a persisted daily budget guard.
+# Astra/Grok stay rubric mocks, unchanged. TP/SL safety applies to all four.
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 ANALYST_MODEL = "z-ai/glm-5.3:free"                    # GLM 5.3 (free)
 REVIEWER_MODEL = "nvidia/nemotron-3.5-super-vl:free"   # Nemotron 3.5 Super VL (free)
 AI_DAILY_BUDGET = 40       # requests/day across BOTH models (under 50 free cap)
-AI_COOLDOWN_HOURS = 6.0    # reuse a cached AI verdict per token+model this long
+AI_AUTONOMOUS_INTERVAL_MINUTES = 90.0  # 2 models x 16 rounds/day = 32 <= budget
 
 def decision_for(score: int) -> str:
     return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
@@ -122,84 +126,152 @@ class DailyBudget:
         return {"date": self.date, "used": self.used, "limit": self.limit}
 
 class OpenRouterAdapter(MockAdapter):
-    """Rubric every cycle; OpenRouter FREE AI review only on entry candidates.
+    """AI-autonomous paper trader (GLM / Nemotron).
 
-    Candidate = rubric score >= ENTRY_SCORE and token not already held.
-    AI score then decides (veto below ENTRY_SCORE = no paper entry).
-    No key / budget exhausted / API failure -> labeled MOCK fallback on the
-    rubric score, so paper trading continues and the log says exactly why.
-    A cached verdict (cooldown) is reused instead of re-calling, so an AI
-    veto is not undone by a mock fallback on the next 5-min cycle.
+    When OPENROUTER_API_KEY is present, the model receives the FULL snapshot
+    of every watch token plus its own portfolio (cash, equity, positions with
+    entry/current/unrealized, recent trades) in one batched call and decides
+    buy/sell/hold + position size with reasoning per token. There are NO
+    rubric entry/exit gates on this path: a token the rubric scores 10 can be
+    bought and a rubric-85 holding can be sold, if the model so decides.
+    Hard safety kept: paper only, TP/SL force-close (in the ledger/cycle),
+    shared daily budget guard, sizes clamped to available cash/position.
+    No key (or AI disabled) -> clearly-labeled MOCK fallback on the rubric,
+    so the local desk keeps running and the log says it is not AI.
+    Key present but budget exhausted / API failure -> HOLD, labeled; the
+    rubric never silently trades in the AI's place.
     Key: env OPENROUTER_API_KEY only. Never stored, logged, or returned.
+    assess() remains rubric-only research scoring for replay/live tabs and
+    never spends AI budget.
     """
+    autonomous = True
     def __init__(self, model_id: str | None = None):
         if model_id:
             self.model_id = model_id
-    def assess(self, s: Snapshot, ai_review: bool = False, budget: DailyBudget | None = None,
-               opener=None, holding: bool = False, cache: dict | None = None,
-               cooldown_hours: float = AI_COOLDOWN_HOURS,
-               now: datetime | None = None) -> dict:
-        base = self.rubric_assessment(s)
-        if not ai_review or holding or base["score"] < ENTRY_SCORE:
-            return base  # rubric-only: not an entry candidate, zero AI spend
-        now = now or datetime.now(timezone.utc)
-        cache_key = f"{s.token}|{self.model_id}"
-        if cache is not None:
-            hit = cache.get(cache_key)
-            if hit:
-                try:
-                    age_h = (now - datetime.fromisoformat(hit["ts"])).total_seconds() / 3600
-                except Exception:
-                    age_h = cooldown_hours + 1
-                if age_h < cooldown_hours:
-                    out = dict(hit["assessment"])
-                    out["mode"] = f"AI cached ({self.model_id}, {age_h:.1f}h old, cooldown)"
-                    out["rubric_score"] = base["score"]
-                    return out
+    def assess(self, s: Snapshot, **kw) -> dict:
+        return self.rubric_assessment(s)
+    # --- decision helpers -------------------------------------------------
+    def _assessment(self, action, mode, reasoning, risks=None, size_pct=None,
+                    sell_pct=None, confidence=None, score=None):
+        decision = {"buy": "paper-enter", "sell": "paper-exit",
+                    "hold": "hold"}[action]
+        return {"model": self.name, "model_id": self.model_id, "mode": mode,
+                "action": action, "decision": decision, "score": score,
+                "rubric_score": score,
+                "size_pct_of_cash": size_pct,
+                "sell_pct_of_position": sell_pct,
+                "confidence": confidence,
+                "reasons": [str(reasoning)[:500]] if reasoning else [],
+                "missing_or_risk": [str(x)[:200] for x in (risks or [])[:8]],
+                "uncertainty": "AI/mock decision, not a probability of profit"}
+    def mock_fallback_decisions(self, items, why: str) -> dict:
+        """Labeled rubric mock, used ONLY when no AI key / AI disabled."""
+        out = {}
+        for mint, symbol, snap in items:
+            base = self.rubric_assessment(snap)
+            action = {"paper-enter": "buy", "paper-exit/watch": "sell",
+                      "watch": "hold"}[base["decision"]]
+            out[mint] = self._assessment(
+                action, f"MOCK fallback ({why}) — rubric, not AI autonomous",
+                f"mock rubric score {base['score']}/100 -> {action}",
+                risks=base["missing_or_risk"],
+                size_pct=20.0 if action == "buy" else None,
+                sell_pct=100.0 if action == "sell" else None,
+                score=base["score"])
+        return out
+    def hold_decisions(self, items, mode: str, reasoning: str) -> dict:
+        return {mint: self._assessment("hold", mode, reasoning)
+                for mint, symbol, snap in items}
+    def decide_autonomous(self, items, portfolio: dict, budget: DailyBudget | None = None,
+                          opener=None, now: datetime | None = None,
+                          ai_enabled: bool = True) -> dict:
+        """One batched AI decision round. items=[(mint, symbol, Snapshot)]."""
+        if not ai_enabled:
+            return self.mock_fallback_decisions(items, "AI disabled in config")
         key = os.environ.get("OPENROUTER_API_KEY")
         if not key:
-            base["mode"] = "MOCK (no OPENROUTER_API_KEY in env)"
-            return base
+            return self.mock_fallback_decisions(items, "no OPENROUTER_API_KEY in env")
+        now = now or datetime.now(timezone.utc)
         if budget is not None and not budget.try_consume(now):
-            base["mode"] = f"MOCK fallback (OpenRouter daily budget exhausted {budget.used}/{budget.limit})"
-            return base
+            return self.hold_decisions(
+                items,
+                f"AI unavailable (OpenRouter daily budget exhausted {budget.used}/{budget.limit}) — holding",
+                "daily AI budget exhausted; holding until reset, no rubric fallback trade")
         try:
-            out = self._call_openrouter(s, base, key, opener=opener)
-        except Exception as e:  # HTTP, timeout, bad JSON: labeled mock fallback
-            base["mode"] = f"MOCK fallback (OpenRouter failed: {type(e).__name__})"
-            return base
-        if cache is not None:
-            cache[cache_key] = {"ts": now.isoformat(), "assessment": out}
-        return out
-    def _call_openrouter(self, s: Snapshot, base: dict, key: str, opener=None) -> dict:
+            return self._call_autonomous(items, portfolio, key, opener=opener)
+        except Exception as e:  # HTTP, timeout, bad JSON: hold, labeled
+            return self.hold_decisions(
+                items,
+                f"MOCK fallback (OpenRouter failed: {type(e).__name__}) — holding, no rubric trade",
+                "AI call failed; holding this round rather than trading on the rubric")
+    def _call_autonomous(self, items, portfolio: dict, key: str, opener=None) -> dict:
+        payload = {
+            "portfolio": portfolio,
+            "tokens": [{"mint": mint, "symbol": symbol, "snapshot": asdict(snap)}
+                       for mint, symbol, snap in items],
+        }
         prompt = (
-            "You are reviewing a memecoin PAPER-trading entry candidate. Be skeptical: "
-            "most memecoins go to zero. Score 0-100 as a descriptive research rubric, "
-            "NOT a probability of profit. Unknown fields (holders=0, top10=100) mean "
-            "data is missing, not good. Reply with JSON only: "
-            '{"score": <int 0-100>, "reasons": [<short strings>], '
-            '"missing_or_risk": [<short strings>]}.\n'
-            f"Rubric score: {base['score']}/100; rubric reasons: {base['reasons']}; "
-            f"rubric risks: {base['missing_or_risk']}.\nSnapshot: " + json.dumps(asdict(s)))
+            "You are an autonomous PAPER trader managing a $100 virtual memecoin "
+            "portfolio. No real money or orders exist. Reason for yourself: there "
+            "is no scoring rubric and no entry/exit threshold — decide buy, sell, "
+            "or hold for EVERY token listed, with position sizing. Be skeptical: "
+            "most memecoins go to zero, holding everything (buying nothing) is a "
+            "valid decision, and unknown data (holders=0, top10 near 100 incl. "
+            "pool accounts) means missing evidence, not safety. Consider "
+            "liquidity, volume, authority revocation, concentration, your cash, "
+            "open positions and their unrealized P&L, and diversification. "
+            "System safety you cannot override: positions force-close at "
+            "take-profit/stop-loss levels in the portfolio data; paper fills pay "
+            "0.25% fee + slippage. For buy: size_pct_of_cash 0-100 (total buys "
+            "should not exceed 100% of cash; buying a held token adds to it). "
+            "For sell: sell_pct_of_position 0-100. Reply with JSON only: "
+            '{"decisions": [{"token": "<mint>", "action": "buy|sell|hold", '
+            '"size_pct_of_cash": <number>, "sell_pct_of_position": <number>, '
+            '"confidence": <0-100>, "reasoning": "<why, specific to the data>", '
+            '"risks": ["<short strings>"]}]}.\n'
+            "Data: " + json.dumps(payload))
         req = urllib.request.Request(OPENROUTER_URL, data=json.dumps({
-            "model": self.model_id, "temperature": 0, "max_tokens": 500,
+            "model": self.model_id, "temperature": 0.2, "max_tokens": 2000,
             "messages": [{"role": "user", "content": prompt}]}).encode(),
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {key}",
                      "X-Title": "memecoin-research-desk"})
         open_fn = opener or urllib.request.urlopen
-        with open_fn(req, timeout=30) as r:
+        with open_fn(req, timeout=60) as r:
             content = json.load(r)["choices"][0]["message"]["content"]
         parsed = json.loads(content[content.index("{"):content.rindex("}") + 1])
-        score = max(0, min(100, int(parsed["score"])))
-        clean = lambda v: [str(x)[:200] for x in v[:8]] if isinstance(v, list) else []
-        return {"model": self.name, "model_id": self.model_id,
-                "mode": f"AI ({self.model_id} via OpenRouter free)",
-                "score": score, "rubric_score": base["score"],
-                "reasons": clean(parsed.get("reasons")),
-                "missing_or_risk": clean(parsed.get("missing_or_risk")),
-                "uncertainty": "model output, not a probability of profit",
-                "decision": decision_for(score)}
+        raw = parsed.get("decisions")
+        if not isinstance(raw, list):
+            raise ValueError("AI reply missing decisions list")
+        by_token = {}
+        for d in raw:
+            if isinstance(d, dict) and d.get("token") not in by_token:
+                by_token[d.get("token")] = d
+        def num(v, lo, hi, default=None):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                return default
+            return max(lo, min(hi, v)) if math.isfinite(v) else default
+        out = {}
+        for mint, symbol, snap in items:
+            d = by_token.get(mint)
+            if not d:
+                out[mint] = self._assessment(
+                    "hold", f"AI autonomous ({self.model_id} via OpenRouter free)",
+                    "AI returned no decision for this token; holding")
+                continue
+            action = str(d.get("action", "hold")).lower().strip()
+            if action not in ("buy", "sell", "hold"):
+                action = "hold"
+            out[mint] = self._assessment(
+                action, f"AI autonomous ({self.model_id} via OpenRouter free)",
+                d.get("reasoning") or "AI gave no reasoning",
+                risks=d.get("risks") if isinstance(d.get("risks"), list) else [],
+                size_pct=num(d.get("size_pct_of_cash"), 0, 100, 0.0) if action == "buy" else None,
+                sell_pct=num(d.get("sell_pct_of_position"), 0, 100, 100.0) if action == "sell" else None,
+                confidence=num(d.get("confidence"), 0, 100))
+        return out
 
 class AstraAdapter(MockAdapter):
     """Original mock analyst. Ledger preserved alongside the AI models."""
@@ -213,12 +285,13 @@ class AnalystAdapter(OpenRouterAdapter):
     name = "GLM 5.3 analyst"; bias = 0; model_id = ANALYST_MODEL
 
 class ReviewerAdapter(OpenRouterAdapter):
-    name = "Nemotron reviewer"; bias = -7  # skeptical rubric lens; AI decides candidates
+    name = "Nemotron reviewer"; bias = -7  # bias only in labeled mock fallback
     model_id = REVIEWER_MODEL
 
 def make_adapters(cfg: dict | None = None) -> list:
     """4 models, separate $100 paper ledger each (John, Dec 26 2026):
-    Astra + Grok mocks kept, GLM + Nemotron OpenRouter-free AI added.
+    Astra + Grok rubric mocks unchanged; GLM + Nemotron AI-autonomous
+    (own buy/sell/hold + size reasoning, no rubric gates) when a key is set.
     Only the AI pair can spend the shared daily AI budget."""
     cfg = cfg or {}
     return [AstraAdapter(), GrokAdapter(),
@@ -238,30 +311,63 @@ class PaperLedger:
     def _slippage(self, s: Snapshot, notional: float) -> float:
         # hypothetical: 0.1% base + size vs liquidity impact, capped 5%
         return min(0.05, 0.001 + (notional / s.liquidity_usd if s.liquidity_usd else 0.05))
-    def enter(self, s: Snapshot, ts: str):
-        if s.token in self.positions or self.cash < 5: return
-        notional = round(min(self.cash * 0.20, self.cash), 2)  # 20% of cash per paper position
+    def enter(self, s: Snapshot, ts: str, notional_usd: float | None = None,
+              allow_add: bool = False, reason: str | None = None,
+              size_pct_of_cash: float | None = None) -> bool:
+        """Paper buy. Default: rubric models, 20% of cash, no adding.
+        AI-autonomous models pass their own notional and may add to a held
+        position (weighted-average entry). Size is clamped to cash on hand."""
+        if s.token in self.positions and not allow_add: return False
+        if notional_usd is None:
+            if self.cash < 5: return False
+            notional = round(min(self.cash * 0.20, self.cash), 2)
+        else:
+            notional = round(min(float(notional_usd), self.cash), 2)
+            if notional < 1: return False
         slip = self._slippage(s, notional); fee = notional * FEE_RATE
         qty = (notional - fee) / (s.price_usd * (1 + slip))
         self.cash -= notional
-        self.positions[s.token] = {"qty": qty, "cost": notional, "entry_price": s.price_usd}
-        self.trades.append({"ts":ts,"model":self.model,"action":"PAPER BUY (simulated)",
+        old = self.positions.get(s.token)
+        if old:
+            total_qty = old["qty"] + qty
+            old["entry_price"] = (old["qty"] * old["entry_price"] + qty * s.price_usd) / total_qty
+            old["qty"] = total_qty; old["cost"] += notional
+        else:
+            self.positions[s.token] = {"qty": qty, "cost": notional, "entry_price": s.price_usd}
+        trade = {"ts":ts,"model":self.model,"action":"PAPER BUY (simulated)",
             "token":s.token,"notional_usd":notional,"fee_usd":round(fee,4),
-            "slippage_pct":round(slip*100,3),"price_usd":s.price_usd,"qty":qty})
-    def exit(self, s: Snapshot, ts: str, why: str):
-        p = self.positions.pop(s.token, None)
-        if not p: return
-        slip = self._slippage(s, p["qty"] * s.price_usd)
-        gross = p["qty"] * s.price_usd * (1 - slip); fee = gross * FEE_RATE
+            "slippage_pct":round(slip*100,3),"price_usd":s.price_usd,"qty":qty}
+        if size_pct_of_cash is not None: trade["size_pct_of_cash"] = size_pct_of_cash
+        if reason: trade["decision_reason"] = str(reason)[:500]
+        self.trades.append(trade)
+        return True
+    def exit(self, s: Snapshot, ts: str, why: str, fraction: float = 1.0,
+             reason: str | None = None) -> bool:
+        """Paper sell; fraction<1 is a partial sell (AI sizing), cost basis
+        and realized P&L split proportionally. Default full exit."""
+        p = self.positions.get(s.token)
+        if not p: return False
+        fraction = max(0.0, min(1.0, float(fraction)))
+        if fraction <= 0: return False
+        qty_sell = p["qty"] * fraction; cost_basis = p["cost"] * fraction
+        slip = self._slippage(s, qty_sell * s.price_usd)
+        gross = qty_sell * s.price_usd * (1 - slip); fee = gross * FEE_RATE
         proceeds = gross - fee; self.cash += proceeds
-        realized = round(proceeds - p["cost"], 2)
-        self.trades.append({"ts":ts,"model":self.model,"action":f"PAPER SELL (simulated, {why})",
+        realized = round(proceeds - cost_basis, 2)
+        if fraction >= 0.999:
+            self.positions.pop(s.token, None)
+        else:
+            p["qty"] -= qty_sell; p["cost"] -= cost_basis
+        trade = {"ts":ts,"model":self.model,"action":f"PAPER SELL (simulated, {why})",
             "token":s.token,"proceeds_usd":round(proceeds,2),"fee_usd":round(fee,4),
             "slippage_pct":round(slip*100,3),"price_usd":s.price_usd,
-            "entry_price_usd":p["entry_price"],"cost_usd":round(p["cost"],2),
-            "exit_reason":why,
+            "entry_price_usd":p["entry_price"],"cost_usd":round(cost_basis,2),
+            "exit_reason":why,"sell_pct_of_position":round(fraction*100,2),
             "return_pct":round((s.price_usd / p["entry_price"] - 1) * 100, 2) if p["entry_price"] else None,
-            "pnl_usd":realized,"realized_pnl_usd":realized})
+            "pnl_usd":realized,"realized_pnl_usd":realized}
+        if reason: trade["decision_reason"] = str(reason)[:500]
+        self.trades.append(trade)
+        return True
     def check_take_profit_stop_loss(self, s: Snapshot, ts: str) -> bool:
         """Paper-close if price hit TP/SL vs entry. Returns True if closed.
 

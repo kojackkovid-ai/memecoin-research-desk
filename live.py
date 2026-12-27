@@ -122,7 +122,7 @@ def live_report(cfg=None, opener=None) -> dict:
         except Exception as e: out["errors"].append(f"wallet read failed: {type(e).__name__}: {e}")
     else:
         out["wallet"] = {"status": "no public address configured — paste a PUBLIC address in config.json (never a private key/seed)"}
-    adapters = make_adapters(cfg)  # rubric-only here; AI review only in paper_live entry path
+    adapters = make_adapters(cfg)  # rubric research only here; AI-autonomous trading is paper_live only
     for mint in cfg.get("watch_tokens", []):
         try:
             snap = fetch_market_snapshot(mint, opener=opener)
