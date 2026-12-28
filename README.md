@@ -109,3 +109,24 @@ key2 — 96 requests/day total with both keys. Never put keys in
 config.json, state, or logs — the code never stores or prints them (only
 the slot name key1/key2 appears in decision modes). Model IDs
 configurable: `ai_analyst_model` / `ai_reviewer_model` in config.json.
+
+## Persistence + up to 4 OpenRouter keys (Dec 28, 2026)
+Render free-tier disk is ephemeral: restarts used to wipe all four ledgers,
+the cycle count, AI budget counters and last AI decisions. State is now
+mirrored every cycle to a secret GitHub Gist via `state_store.py` (stdlib
+only). On load, local vs gist: whichever has more cycles wins, so a restart
+seed never clobbers real ledgers. Dashboard shows the persistence backend
+and any error. Env vars John sets on Render (values never in code/logs):
+- `MEMECOIN_STATE_GIST_ID` — secret gist id holding `paper_live_state.json`
+- `GITHUB_GIST_TOKEN` — classic PAT with ONLY the `gist` scope
+Unconfigured = local file only, labeled on the dashboard; trading never
+blocks on a gist failure.
+
+OpenRouter keys: `OPENROUTER_API_KEY`, `OPENROUTER_API_KEY_2`,
+`OPENROUTER_API_KEY_3`, `OPENROUTER_API_KEY_4` (48 req/day each, 192 max).
+Rotation is least-used-first across distinct keys. Duplicate values pasted
+into two env vars are collapsed and warned about on the dashboard (they add
+no budget — the Dec 28 "96/96 but one key zero uses" case). `TRADER_KEY` is
+accepted as an alias for key3 (rename to `OPENROUTER_API_KEY_3` when
+convenient). Note the dashboard AI counter counts attempts and marks a key
+exhausted (48) on a 429, so it can read higher than OpenRouter's use count.

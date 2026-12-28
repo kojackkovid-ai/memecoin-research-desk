@@ -30,8 +30,10 @@ import fcntl, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
-                  openrouter_keys, TAKE_PROFIT_PCT, STOP_LOSS_PCT,
+                  openrouter_keys, openrouter_key_warnings,
+                  TAKE_PROFIT_PCT, STOP_LOSS_PCT,
                   AI_DAILY_BUDGET, AI_AUTONOMOUS_INTERVAL_MINUTES)
+import state_store
 import live as live_mod
 from live import fetch_market_snapshot, load_config, rpc_read, _get_json, validate_public_address
 
@@ -97,20 +99,64 @@ def ledger_from_dict(d: dict) -> PaperLedger:
     led.peak, led.max_drawdown = d.get("peak", led.start), d.get("max_drawdown", 0.0)
     return led
 
-def load_state(path: Path = STATE) -> dict:
-    if path.exists():
-        return json.loads(path.read_text())
+def _fresh_state() -> dict:
     adapters = make_adapters()
     return {"simulated": True, "warning": "PAPER ONLY — virtual funds, real prices, no real orders.",
             "created_at": datetime.now(timezone.utc).isoformat(), "cycles": 0,
             "watch_tokens": [], "last_prices": {}, "symbols": {},
             "ledgers": {a.name: ledger_to_dict(PaperLedger(a.name)) for a in adapters}}
 
-def save_state(state: dict, path: Path = STATE):
+def load_state(path: Path = STATE, remote_opener=None) -> dict:
+    """Local file merged with the durable gist copy (newer cycles wins).
+
+    Remote is only consulted for the real STATE path, never test tmp paths.
+    A gist failure never blocks trading: fall back to local and record why."""
+    local = json.loads(path.read_text()) if path.exists() else None
+    if path == STATE and state_store.configured():
+        try:
+            remote = state_store.load_remote(opener=remote_opener)
+            merged = state_store.pick_newer(local, remote)
+            if merged is not None:
+                merged["persistence"] = {
+                    "backend": "github-gist", "configured": True,
+                    "loaded_from": "gist" if merged is remote else "local",
+                    "error": None}
+                return merged
+        except Exception as e:  # gist down: local/fresh, labeled
+            state = local or _fresh_state()
+            state["persistence"] = {"backend": "github-gist",
+                                    "configured": True, "loaded_from": "local",
+                                    "error": f"load {type(e).__name__}"}
+            return state
+    state = local or _fresh_state()
+    if path == STATE:
+        state["persistence"] = {"backend": "local-file-only",
+                                "configured": False, "loaded_from": "local",
+                                "error": None}
+    return state
+
+def save_state(state: dict, path: Path = STATE, remote_opener=None):
     path.parent.mkdir(exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     with os.fdopen(fd, "w") as f: json.dump(state, f, indent=2)
     os.replace(tmp, path)
+    if path == STATE and state_store.configured():
+        try:
+            state_store.save_remote(state, opener=remote_opener)
+            state["persistence"] = {"backend": "github-gist",
+                                    "configured": True,
+                                    "loaded_from": (state.get("persistence") or {}).get("loaded_from"),
+                                    "error": None,
+                                    "saved_at": datetime.now(timezone.utc).isoformat()}
+        except Exception as e:  # local copy already safe; label, don't crash
+            state["persistence"] = {"backend": "github-gist",
+                                    "configured": True,
+                                    "loaded_from": (state.get("persistence") or {}).get("loaded_from"),
+                                    "error": f"save {type(e).__name__}"}
+        # persist the status itself locally for the dashboard
+        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        with os.fdopen(fd, "w") as f: json.dump(state, f, indent=2)
+        os.replace(tmp, path)
 
 def _portfolio(led: PaperLedger, state: dict) -> dict:
     """What an AI-autonomous model sees of its own ledger."""
@@ -273,6 +319,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             if derived:
                 last_ai_decisions[a.name] = derived
     key_slots = [slot for slot, _, _ in openrouter_keys()]
+    state["openrouter_key_warnings"] = openrouter_key_warnings()
     key_present = bool(key_slots)
     if key_slots:
         budget.set_slots(key_slots)

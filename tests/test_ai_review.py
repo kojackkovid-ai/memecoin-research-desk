@@ -149,9 +149,11 @@ class TestAIAutonomousAdapter(unittest.TestCase):
         b = DailyBudget(1, {"date": "2026-12-26", "used": 1})
         self.assertFalse(b.try_consume(datetime(2026, 12, 26, 23, tzinfo=timezone.utc)))
         self.assertTrue(b.try_consume(datetime(2026, 12, 27, 0, 1, tzinfo=timezone.utc)))
-        self.assertEqual(b.to_dict(), {"date": "2026-12-27", "used": 1, "limit": 1,
-                                       "limit_per_key": 1, "slots": ["key1"],
-                                       "used_by_key": {"key1": 1, "key2": 0}})
+        self.assertEqual(b.to_dict(datetime(2026, 12, 27, 1, tzinfo=timezone.utc)),
+                         {"date": "2026-12-27", "used": 1, "limit": 1,
+                          "limit_per_key": 1, "slots": ["key1"],
+                          "used_by_key": {"key1": 1, "key2": 0,
+                                          "key3": 0, "key4": 0}})
     def test_api_failure_and_bad_json_hold_labeled(self):
         def boom(req, timeout=None): raise OSError("down")
         d = AnalystAdapter().decide_autonomous(
@@ -196,7 +198,7 @@ class TestKeyRotation(unittest.TestCase):
             opener=ai_opener(buy_decision(), calls))[MINT]
         self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}"])
         self.assertIn("key1", d["mode"])
-        self.assertEqual(budget.used_by_key, {"key1": 1, "key2": 0})
+        self.assertEqual((budget.used_by_key["key1"], budget.used_by_key["key2"]), (1, 0))
         self.assertEqual(budget.limit, 96)          # 48/key x 2 keys
         self.assertEqual(budget.remaining(), 95)
         self.assertNotIn(FAKE_KEY, json.dumps(d))
@@ -208,10 +210,12 @@ class TestKeyRotation(unittest.TestCase):
             d = AnalystAdapter().decide_autonomous(
                 [(MINT, "TEST", snap())], PORTFOLIO, budget=budget,
                 opener=ai_opener(buy_decision(), calls))[MINT]
-        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}"] * 2
-                         + [f"Bearer {FAKE_KEY2}"])
-        self.assertIn("key2", d["mode"])
-        self.assertEqual(budget.used_by_key, {"key1": 2, "key2": 1})
+        # least-used rotation alternates keys instead of draining key1
+        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}",
+                                              f"Bearer {FAKE_KEY2}",
+                                              f"Bearer {FAKE_KEY}"])
+        self.assertIn("key1", d["mode"])
+        self.assertEqual((budget.used_by_key["key1"], budget.used_by_key["key2"]), (2, 1))
         self.assertEqual((budget.used, budget.limit), (3, 4))
     def test_rotates_to_key2_on_429_and_marks_key1_exhausted(self):
         calls = []
@@ -227,7 +231,7 @@ class TestKeyRotation(unittest.TestCase):
         self.assertIn("key2", d["mode"])
         self.assertEqual(self.auths(calls),
                          [f"Bearer {FAKE_KEY}", f"Bearer {FAKE_KEY2}"])
-        self.assertEqual(budget.used_by_key, {"key1": 48, "key2": 1})
+        self.assertEqual((budget.used_by_key["key1"], budget.used_by_key["key2"]), (48, 1))
         # next round goes straight to key2, no wasted key1 call
         calls.clear()
         AnalystAdapter().decide_autonomous(
@@ -242,7 +246,7 @@ class TestKeyRotation(unittest.TestCase):
             [(MINT, "TEST", snap())], PORTFOLIO, budget=budget, opener=always429)[MINT]
         self.assertEqual(d["action"], "hold")
         self.assertIn("429 on all keys", d["mode"])
-        self.assertEqual(budget.used_by_key, {"key1": 48, "key2": 48})
+        self.assertEqual((budget.used_by_key["key1"], budget.used_by_key["key2"]), (48, 48))
         calls = []
         d2 = AnalystAdapter().decide_autonomous(
             [(MINT, "TEST", snap())], PORTFOLIO, budget=budget,
@@ -253,10 +257,10 @@ class TestKeyRotation(unittest.TestCase):
     def test_legacy_state_loads_as_key1_and_resets_per_key(self):
         today = datetime.now(timezone.utc).date().isoformat()
         b = DailyBudget(48, {"date": today, "used": 48, "limit": 48})
-        self.assertEqual(b.used_by_key, {"key1": 48, "key2": 0})
+        self.assertEqual((b.used_by_key["key1"], b.used_by_key["key2"]), (48, 0))
         self.assertEqual(b.acquire(slots=["key1", "key2"]), "key2")
         b2 = DailyBudget(48, b.to_dict())
-        self.assertEqual(b2.used_by_key, {"key1": 48, "key2": 1})
+        self.assertEqual((b2.used_by_key["key1"], b2.used_by_key["key2"]), (48, 1))
         nxt = datetime.now(timezone.utc) + timedelta(days=1)
         self.assertEqual(b2.remaining(nxt, ["key1", "key2"]), 96)  # UTC reset
 
@@ -271,9 +275,12 @@ class TestKeyRotation(unittest.TestCase):
             enrich_fn=lambda sn, m, r, opener=None: sn,
             trending=lambda opener=None: [],
             ai_opener=ai_opener(buy_decision(size=10), calls))
-        self.assertEqual(self.auths(calls), [f"Bearer {FAKE_KEY}"] * 2)
+        # least-used rotation: GLM on key1, Nemotron on key2
+        self.assertEqual(self.auths(calls),
+                         [f"Bearer {FAKE_KEY}", f"Bearer {FAKE_KEY2}"])
         self.assertEqual(e["ai_budget"]["limit"], 96)
-        self.assertEqual(e["ai_budget"]["used_by_key"], {"key1": 2, "key2": 0})
+        self.assertEqual((e["ai_budget"]["used_by_key"]["key1"],
+                          e["ai_budget"]["used_by_key"]["key2"]), (1, 1))
         self.assertEqual(e["ai_autonomous"]["key_slots"], ["key1", "key2"])
         for text in (state.read_text(), log.read_text()):
             self.assertNotIn(FAKE_KEY, text); self.assertNotIn(FAKE_KEY2, text)

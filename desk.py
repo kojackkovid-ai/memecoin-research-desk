@@ -18,7 +18,7 @@ EXIT_SCORE = 40            # paper-exit/watch below 40 (was 45)
 TAKE_PROFIT_PCT = 50.0     # paper-sell at >= +50% vs entry price (configurable)
 STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
 # OpenRouter FREE models (Dec 26, 2026). Keys from env only —
-# OPENROUTER_API_KEY (key1), then OPENROUTER_API_KEY_2 (key2) once key1's
+# OPENROUTER_API_KEY (key1) .. OPENROUTER_API_KEY_4 (key4), least-used
 # daily budget is spent or OpenRouter returns 429 (John, Dec 26). Keys are
 # never stored in config/state/logs. GLM/Nemotron are AI-AUTONOMOUS paper
 # traders: full snapshots + portfolio in ONE batched call per model per
@@ -28,18 +28,54 @@ STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
 # guard (48/key; 96/day total when both keys are set).
 # Astra/Grok stay rubric mocks, unchanged. TP/SL safety applies to all four.
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_KEY_ENVS = (("key1", "OPENROUTER_API_KEY"),
-                       ("key2", "OPENROUTER_API_KEY_2"))
+# (slot, primary env name, accepted aliases). TRADER_KEY alias: John had a
+# zero-use key on Render under that name (Dec 28, 2026) which the code never
+# read; accepting it as key3 makes it work without a rename tap.
+OPENROUTER_KEY_ENVS = (("key1", "OPENROUTER_API_KEY", ()),
+                       ("key2", "OPENROUTER_API_KEY_2", ()),
+                       ("key3", "OPENROUTER_API_KEY_3", ("TRADER_KEY",)),
+                       ("key4", "OPENROUTER_API_KEY_4", ()))
 ANALYST_MODEL = "z-ai/glm-5.3:free"                    # GLM 5.3 (free)
 REVIEWER_MODEL = "nvidia/nemotron-3.5-super-vl:free"   # Nemotron 3.5 Super VL (free)
 AI_DAILY_BUDGET = 48       # requests/day PER KEY across both models (under 50 free cap)
 AI_AUTONOMOUS_INTERVAL_MINUTES = 30.0  # 30min rounds; 48/key caps at 24 rounds/key
 
 def openrouter_keys() -> list[tuple[str, str, str]]:
-    """[(slot, env_name, value)] for keys present in env, key1 first.
+    """[(slot, env_name, value)] for DISTINCT keys present in env, key1 first.
+
+    Duplicate values (same key pasted into two env vars — the Dec 28 2026
+    "96/96 but one key shows zero uses" case) are collapsed to the first
+    slot, so the budget limit never claims capacity that does not exist.
     Values are used for the Authorization header only — never logged."""
-    return [(slot, env, os.environ[env]) for slot, env in OPENROUTER_KEY_ENVS
-            if os.environ.get(env)]
+    out, seen = [], set()
+    for slot, env, aliases in OPENROUTER_KEY_ENVS:
+        for name in (env,) + aliases:
+            value = (os.environ.get(name) or "").strip()
+            if value and value not in seen:
+                seen.add(value)
+                out.append((slot, name, value))
+                break
+    return out
+
+def openrouter_key_warnings() -> list[str]:
+    """Env-var problems worth showing on the dashboard (names only)."""
+    warnings, seen = [], {}
+    for slot, env, aliases in OPENROUTER_KEY_ENVS:
+        for name in (env,) + aliases:
+            value = (os.environ.get(name) or "").strip()
+            if not value:
+                continue
+            if value in seen:
+                warnings.append(
+                    f"{name} duplicates {seen[value]} (same key value) — "
+                    "it adds no budget; replace it with a different key")
+            else:
+                seen[value] = name
+                if name != env:
+                    warnings.append(
+                        f"{name} accepted as {slot}; rename to {env} "
+                        "on Render when convenient")
+    return warnings
 
 def decision_for(score: int) -> str:
     return "paper-enter" if score >= ENTRY_SCORE else ("paper-exit/watch" if score < EXIT_SCORE else "watch")
@@ -125,9 +161,10 @@ class DailyBudget:
         by_key = state.get("used_by_key")
         if isinstance(by_key, dict):
             self.used_by_key = {slot: int(by_key.get(slot, 0))
-                                for slot, _ in OPENROUTER_KEY_ENVS}
+                                for slot, *_ in OPENROUTER_KEY_ENVS}
         else:  # legacy single-key state: all usage was on key1
-            self.used_by_key = {"key1": int(state.get("used", 0)), "key2": 0}
+            self.used_by_key = {slot: 0 for slot, *_ in OPENROUTER_KEY_ENVS}
+            self.used_by_key["key1"] = int(state.get("used", 0))
         slots = state.get("slots")
         self.slots = [s for s in slots if s in self.used_by_key] \
             if isinstance(slots, list) and slots else ["key1"]
@@ -145,12 +182,14 @@ class DailyBudget:
         today = now.astimezone(timezone.utc).date().isoformat()
         if self.date != today:
             self.date = today
-            self.used_by_key = {slot: 0 for slot, _ in OPENROUTER_KEY_ENVS}
+            self.used_by_key = {slot: 0 for slot, *_ in OPENROUTER_KEY_ENVS}
     def acquire(self, now: datetime | None = None, slots=None) -> str | None:
-        """Consume one request from the first slot (key1, then key2) that
-        still has budget. Returns the slot used, or None if all spent."""
+        """Consume one request from the least-used slot that still has
+        budget (round-robin across keys, so every key shows real use and
+        no key is drained first). Returns the slot, or None if all spent."""
         self._roll(now or datetime.now(timezone.utc))
-        for slot in (slots or self.slots):
+        for slot in sorted(slots or self.slots,
+                           key=lambda s: self.used_by_key.get(s, 0)):
             if slot in self.used_by_key and \
                     self.used_by_key[slot] < self.limit_per_key:
                 self.used_by_key[slot] += 1
@@ -173,8 +212,8 @@ class DailyBudget:
             self.set_slots(slots)
         return sum(max(0, self.limit_per_key - self.used_by_key[s])
                    for s in self.slots)
-    def to_dict(self) -> dict:
-        self._roll(datetime.now(timezone.utc))
+    def to_dict(self, now: datetime | None = None) -> dict:
+        self._roll(now or datetime.now(timezone.utc))
         return {"date": self.date, "used": self.used, "limit": self.limit,
                 "limit_per_key": self.limit_per_key, "slots": list(self.slots),
                 "used_by_key": dict(self.used_by_key)}
@@ -251,7 +290,9 @@ class OpenRouterAdapter(MockAdapter):
         if budget is not None:
             budget.set_slots(slots)
         tried_any = False
-        for slot, _env, key in keys:  # key1 first; key2 on budget/429
+        if budget is not None:  # least-used key first (round-robin)
+            keys = sorted(keys, key=lambda k: budget.used_by_key.get(k[0], 0))
+        for slot, _env, key in keys:
             if budget is not None and budget.acquire(now, [slot]) is None:
                 continue  # this key's daily budget is spent; rotate
             tried_any = True
