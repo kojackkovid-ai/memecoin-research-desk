@@ -73,12 +73,14 @@ Real prices, virtual money only — no wallet/keys/signing/orders.
 Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`
 (file lock prevents overlap; DexScreener/RPC public rate limits respected).
 
-## OpenRouter free AI-autonomous models + 4 ledgers (updated Dec 26, 2026)
+## OpenRouter free AI-autonomous models + 4 ledgers (updated Dec 30, 2026)
 Four models, separate $100 virtual ledger each. **Astra analyst** and
 **Grok reviewer** are the original rubric mocks, unchanged (enter >=45 at
-20% of cash, exit <40; ledgers preserved). **GLM 5.3 analyst**
-(`z-ai/glm-5.3:free`) and **Nemotron reviewer**
-(`nvidia/nemotron-3.5-super-vl:free`) are **AI-autonomous**: each decision
+20% of cash, exit <40; ledgers preserved). **Particle-1 analyst**
+(`particle-ai/particle-1:free`) and **Gemma 4 26B reviewer**
+(`google/gemma-4-26b-a4b-it:free`) are **AI-autonomous** (switched
+Dec 30, 2026 from GLM 5.3/Nemotron, whose free tiers 429'd every round;
+flat $100 ledgers carried over under the new names): each decision
 round, the model gets the full snapshot of every watch token plus its own
 portfolio (cash, equity, positions with entry/current/unrealized P&L, recent
 trades) in ONE batched OpenRouter call and decides **buy / sell / hold +

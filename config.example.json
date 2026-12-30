@@ -4,8 +4,8 @@
   "watch_tokens": [],
   "take_profit_pct": 50,
   "stop_loss_pct": 30,
-  "ai_analyst_model": "z-ai/glm-5.3:free",
-  "ai_reviewer_model": "nvidia/nemotron-3.5-super-vl:free",
+  "ai_analyst_model": "particle-ai/particle-1:free",
+  "ai_reviewer_model": "google/gemma-4-26b-a4b-it:free",
   "ai_daily_budget": 48,
   "ai_autonomous_interval_minutes": 30
 }

@@ -2,7 +2,7 @@
 """429 classification / cooldown / one-time unstick tests. Dec 30, 2026.
 
 Bug: any OpenRouter 429 marked the key exhausted (48/48) for the whole
-UTC day, so transient free-model rate limits idled GLM/Nemotron for days.
+UTC day, so transient free-model rate limits idled Particle-1/Gemma for days.
 """
 import io, json, os, sys, unittest, urllib.error
 from datetime import datetime, timedelta, timezone

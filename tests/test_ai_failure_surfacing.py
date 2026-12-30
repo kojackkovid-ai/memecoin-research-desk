@@ -126,16 +126,16 @@ class TestFailureSurfacing(unittest.TestCase):
                             "used_by_key": {"key1": 12, "key2": 12}},
               "cycles": 86, "last_cycle_at": "2026-12-30T13:10:21+00:00",
               "ledgers": {},
-              "ai_last_failures": {"GLM 5.3 analyst": {
-                  "model_id": "z-ai/glm-5.3:free",
+              "ai_last_failures": {"Particle-1 analyst": {
+                  "model_id": "particle-ai/particle-1:free",
                   "timestamp": "2026-12-30T13:00:00+00:00",
                   "key_slot": "key1", "error_type": "HTTPError",
                   "http_status": 404, "detail": "model not found",
                   "cooldown_until": None}},
-              "ai_autonomous": {"Nemotron reviewer": {
+              "ai_autonomous": {"Gemma 4 26B reviewer": {
                   "last_round_at": "2026-12-30T13:00:00+00:00",
                   "decisions": {MINT: {
-                      "model_id": "nvidia/nemotron-3.5-super-vl:free",
+                      "model_id": "google/gemma-4-26b-a4b-it:free",
                       "mode": "MOCK fallback (OpenRouter failed: "
                               "ValueError) — holding, no rubric trade",
                       "action": "hold",

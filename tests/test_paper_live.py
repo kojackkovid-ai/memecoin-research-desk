@@ -33,7 +33,7 @@ class TestPaperLive(unittest.TestCase):
         e = self.cycle(snap())  # 85 Astra/GLM, 78 Grok/Nemotron -> all 4 enter (AI mock fallback, no key)
         self.assertEqual(len(e["actions"]), 4)
         self.assertEqual({a["model"] for a in e["actions"]},
-                         {"Astra analyst", "Grok reviewer", "GLM 5.3 analyst", "Nemotron reviewer"})
+                         {"Astra analyst", "Grok reviewer", "Particle-1 analyst", "Gemma 4 26B reviewer"})
         for act in e["actions"]:
             self.assertIn("PAPER BUY", act["action"]); self.assertGreater(act["fee_usd"], 0)
         e2 = self.cycle(snap(price=1.1))
@@ -52,7 +52,7 @@ class TestPaperLive(unittest.TestCase):
         # Astra/GLM 25(liq)+12(mint)+13(freeze)=50 -> enter; Grok/Nemotron 43 -> watch
         e = self.cycle(snap(liq=200_000, vol=100, top10=100))
         self.assertEqual(len(e["actions"]), 2)
-        self.assertEqual({a["model"] for a in e["actions"]}, {"Astra analyst", "GLM 5.3 analyst"})
+        self.assertEqual({a["model"] for a in e["actions"]}, {"Astra analyst", "Particle-1 analyst"})
         self.assertIn("PAPER BUY", e["actions"][0]["action"])
     def test_low_score_no_entry(self):
         e = self.cycle(snap(liq=60_000, vol=100, top10=100, mint_rev=False, freeze_rev=False))

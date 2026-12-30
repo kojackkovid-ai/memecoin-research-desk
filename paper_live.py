@@ -6,7 +6,7 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 (public RPC allowlist in live.py), then trades FOUR separate $100 paper ledgers:
   Astra analyst + Grok reviewer: rubric mocks, unchanged
     score >= 45 -> paper-enter (20% of cash) · score < 40 -> paper-exit
-  GLM 5.3 analyst + Nemotron reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
+  Particle-1 analyst + Gemma 4 26B reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
     Full snapshots + own portfolio in one batched OpenRouter-free call per
     model per decision round; the model decides buy/sell/hold + size with
     reasoning. NO rubric entry/exit gates for these two. Rounds paced by
@@ -30,6 +30,7 @@ import fcntl, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
+                  ANALYST_MODEL, REVIEWER_MODEL, LEGACY_AI_LEDGER_NAMES,
                   openrouter_keys, openrouter_key_warnings,
                   TAKE_PROFIT_PCT, STOP_LOSS_PCT,
                   AI_DAILY_BUDGET, AI_AUTONOMOUS_INTERVAL_MINUTES)
@@ -233,11 +234,37 @@ def _last_ai_decision_from_state(name: str, record, symbols: dict) -> dict | Non
             "timestamp": record.get("last_round_at"), "summary": summary,
             "decisions": rows}
 
+def migrate_ai_model_switch(state: dict) -> dict:
+    """One-time rename of the AI ledgers after the Dec 30, 2026 model
+    switch (GLM/Nemotron -> Particle-1/Gemma, both flat $100/0, $0
+    realized). Carries cash/positions/trades over under the new name,
+    drops the old models' round/failure records so nothing is mislabeled
+    and the next AI round is due immediately (no last_round_at carried),
+    and leaves Astra/Grok untouched. Idempotent."""
+    ledgers = state.setdefault("ledgers", {})
+    switched = False
+    for old, new in LEGACY_AI_LEDGER_NAMES.items():
+        if old in ledgers:
+            rec = ledgers.pop(old)
+            if new not in ledgers:  # never duplicate/clobber a new ledger
+                rec["model"] = new
+                ledgers[new] = rec
+            switched = True
+        for key in ("ai_autonomous", "last_ai_decisions", "ai_last_failures"):
+            (state.get(key) or {}).pop(old, None)
+    if switched:
+        state["ai_model_switch"] = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "from": "GLM 5.3 analyst / Nemotron reviewer (429-saturated free tiers)",
+            "to": f"{ANALYST_MODEL} / {REVIEWER_MODEL}",
+            "note": "AI ledgers carried over flat; next AI round due immediately"}
+    return state
+
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
               fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
               ai_opener=None, now_dt: datetime | None = None) -> dict:
     cfg = cfg or load_config()
-    state = load_state(state_path)
+    state = migrate_ai_model_switch(load_state(state_path))
     state.pop("ai_cache", None)  # pre-autonomous verdict cache, obsolete
     watch = list(dict.fromkeys(list(cfg.get("watch_tokens", [])) + state.get("watch_tokens", [])))
     errors, added = [], []
@@ -308,7 +335,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             elif assessment["decision"] == "paper-exit/watch":
                 led.exit(snap, now, "score dropped")
             record(led, symbol, before)
-    # 4) GLM/Nemotron: AI-autonomous rounds (or labeled mock fallback)
+    # 4) Particle-1/Gemma: AI-autonomous rounds (or labeled mock fallback)
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
     last_ai_decisions = state.setdefault("last_ai_decisions", {})

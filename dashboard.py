@@ -29,7 +29,8 @@ def paper_html() -> str:
             f"{cards}<h2>Research log</h2><table><tr><th>Time</th><th>Token</th><th>Models</th>"
             f"<th>Agreement</th></tr>{log_rows}</table>")
 
-AI_MODELS = ("GLM 5.3 analyst", "Nemotron reviewer")
+from desk import ANALYST_NAME, REVIEWER_NAME
+AI_MODELS = (ANALYST_NAME, REVIEWER_NAME)
 
 def _last_ai_decision(st: dict, name: str) -> dict | None:
     """Normalized last_ai_decisions, with fallback to older ai_autonomous
@@ -153,7 +154,12 @@ def paper_live_html(st: dict | None = None) -> str:
     _p=st.get('persistence') or {}
     _persist=("Persistence: GitHub Gist (survives Render restarts)"+(f" — last error: {_p['error']}" if _p.get('error') else "") if _p.get('configured') else "Persistence: LOCAL FILE ONLY — Render restarts wipe ledgers until MEMECOIN_STATE_GIST_ID + GITHUB_GIST_TOKEN are set")
     _warn="".join(f"<p class=warn>{html.escape(w)}</p>" for w in (st.get('openrouter_key_warnings') or []))
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}<p>AI autonomous GLM/Nemotron (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · GLM/Nemotron AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st)
+    _sw=st.get('ai_model_switch') or {}
+    _switch=(f"<p>AI models switched {html.escape(str(_sw.get('at',''))[:10])}: "
+             f"{html.escape(str(_sw.get('from','')))} -&gt; "
+             f"{html.escape(str(_sw.get('to','')))} (less congested free models; "
+             f"ledgers carried over).</p>") if _sw else ""
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}<p>AI autonomous Particle-1/Gemma (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · Particle-1/Gemma AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st)
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"

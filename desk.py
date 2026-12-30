@@ -21,7 +21,7 @@ STOP_LOSS_PCT = 30.0       # paper-sell at <= -30% vs entry price (configurable)
 # OpenRouter FREE models (Dec 26, 2026). Keys from env only —
 # OPENROUTER_API_KEY (key1) .. OPENROUTER_API_KEY_4 (key4), least-used
 # daily budget is spent or OpenRouter returns 429 (John, Dec 26). Keys are
-# never stored in config/state/logs. GLM/Nemotron are AI-AUTONOMOUS paper
+# never stored in config/state/logs. Particle-1/Gemma are AI-AUTONOMOUS paper
 # traders: full snapshots + portfolio in ONE batched call per model per
 # decision round, buy/sell/hold + size by their own reasoning, NO rubric
 # entry/exit gates. Free tier ~50 req/day per key, so rounds are paced by
@@ -36,8 +36,18 @@ OPENROUTER_KEY_ENVS = (("key1", "OPENROUTER_API_KEY", ()),
                        ("key2", "OPENROUTER_API_KEY_2", ()),
                        ("key3", "OPENROUTER_API_KEY_3", ("TRADER_KEY",)),
                        ("key4", "OPENROUTER_API_KEY_4", ()))
-ANALYST_MODEL = "z-ai/glm-5.3:free"                    # GLM 5.3 (free)
-REVIEWER_MODEL = "nvidia/nemotron-3.5-super-vl:free"   # Nemotron 3.5 Super VL (free)
+# Switched Dec 30, 2026 (John): GLM 5.3:free + Nemotron 3.5 Super VL:free
+# 429'd every round for ~6h (saturated free tiers). Particle-1 (DeepSeek
+# post-train, structured outputs, optional reasoning) + Gemma 4 26B A4B IT
+# (instruction-tuned, reasoning off by default, 3.8B active) are different
+# families, both $0 prompt/completion in the OpenRouter catalog Dec 30.
+ANALYST_MODEL = "particle-ai/particle-1:free"          # Particle-1 (free)
+REVIEWER_MODEL = "google/gemma-4-26b-a4b-it:free"     # Gemma 4 26B (free)
+ANALYST_NAME = "Particle-1 analyst"
+REVIEWER_NAME = "Gemma 4 26B reviewer"
+# Pre-switch ledger names -> current, for one-time state migration.
+LEGACY_AI_LEDGER_NAMES = {"GLM 5.3 analyst": ANALYST_NAME,
+                          "Nemotron reviewer": REVIEWER_NAME}
 AI_DAILY_BUDGET = 48       # requests/day PER KEY across both models (under 50 free cap)
 AI_AUTONOMOUS_INTERVAL_MINUTES = 30.0  # 30min rounds; 48/key caps at 24 rounds/key
 
@@ -150,7 +160,7 @@ COOLDOWN_DEFAULT_SECS = 30 * 60
 COOLDOWN_MAX_SECS = 60 * 60
 # Only a 429 whose body clearly names the DAILY free-model cap may exhaust
 # a key for the day. Free-model 429s are commonly transient upstream /
-# provider rate limits; marking those exhausted idled GLM/Nemotron for two
+# provider rate limits; marking those exhausted idled Particle-1/Gemma for two
 # days (Dec 28-30, 2026: after each midnight-UTC reset the first round
 # 429'd on both keys, both were marked 48/48, AI held all day).
 _DAILY_429_MARKERS = ("free-models-per-day", "free models per day",
@@ -402,7 +412,7 @@ class DailyBudget:
                                    if dt > now}}
 
 class OpenRouterAdapter(MockAdapter):
-    """AI-autonomous paper trader (GLM / Nemotron).
+    """AI-autonomous paper trader (Particle-1 / Gemma).
 
     When an OpenRouter key is present, the model receives the FULL snapshot
     of every watch token plus its own portfolio (cash, equity, positions with
@@ -594,13 +604,11 @@ class OpenRouterAdapter(MockAdapter):
             '"confidence": <0-100>, "reasoning": "<why, specific to the data>", '
             '"risks": ["<short strings>"]}]}.\n'
             "Data: " + json.dumps(payload))
-        # max_tokens/reasoning: GLM 5.3 free has MANDATORY reasoning at
-        # max effort by default (OpenRouter catalog, Dec 30, 2026); at
-        # 2000 max_tokens the reasoning could starve/truncate the JSON
-        # answer for up to 20 tokens, failing every round while the
-        # attempt counter still rose. Low effort + excluded reasoning +
-        # a larger cap keep the answer itself intact. Both models list
-        # "reasoning" in supported_parameters.
+        # max_tokens/reasoning: low effort + excluded reasoning + a larger
+        # cap keep the JSON answer itself intact for up to 20 tokens
+        # (mandatory-max-reasoning models could starve it at 2000). Both
+        # current models list "reasoning" in supported_parameters and
+        # neither mandates it.
         req = urllib.request.Request(OPENROUTER_URL, data=json.dumps({
             "model": self.model_id, "temperature": 0.2, "max_tokens": 6000,
             "reasoning": {"effort": "low", "exclude": True},
@@ -669,15 +677,15 @@ class GrokAdapter(MockAdapter):
     name = "Grok reviewer"; bias = -7
 
 class AnalystAdapter(OpenRouterAdapter):
-    name = "GLM 5.3 analyst"; bias = 0; model_id = ANALYST_MODEL
+    name = ANALYST_NAME; bias = 0; model_id = ANALYST_MODEL
 
 class ReviewerAdapter(OpenRouterAdapter):
-    name = "Nemotron reviewer"; bias = -7  # bias only in labeled mock fallback
+    name = REVIEWER_NAME; bias = -7  # bias only in labeled mock fallback
     model_id = REVIEWER_MODEL
 
 def make_adapters(cfg: dict | None = None) -> list:
     """4 models, separate $100 paper ledger each (John, Dec 26 2026):
-    Astra + Grok rubric mocks unchanged; GLM + Nemotron AI-autonomous
+    Astra + Grok rubric mocks unchanged; Particle-1 + Gemma AI-autonomous
     (own buy/sell/hold + size reasoning, no rubric gates) when a key is set.
     Only the AI pair can spend the per-key daily AI budget."""
     cfg = cfg or {}
