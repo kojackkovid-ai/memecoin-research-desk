@@ -45,6 +45,28 @@ ANALYST_MODEL = "particle-ai/particle-1:free"          # Particle-1 (free)
 REVIEWER_MODEL = "prime-intellect/intellect-4:free"    # INTELLECT-4 (free)
 ANALYST_NAME = "Particle-1 analyst"
 REVIEWER_NAME = "INTELLECT-4 reviewer"
+# Auto-swap chain for the reviewer ledger (John, Dec 30 2026 ~4:05 PM ET:
+# "If INTELLECT gets 429 again, then I want you to switch it out").
+# Exact IDs verified Dec 30, 2026 against OpenRouter's public
+# GET /api/v1/models catalog: every entry is a :free variant ($0
+# prompt/completion) except the last-resort openrouter/free router
+# (pricing 0/0, routes to a random free model -- labeled as such).
+# GLM 5.3:free / Gemma 4:free are deliberately NOT in the chain: both
+# already sat in 429 cooldown all day Dec 30. Order = reasoning-capable
+# free models not yet tried, router last because its identity varies
+# per call (worst for a best-fit comparison, best for availability).
+REVIEWER_FALLBACK_CHAIN = (
+    (REVIEWER_NAME, REVIEWER_MODEL),
+    ("Nemotron 3.5 Lightning reviewer", "nvidia/nemotron-3.5-lightning:free"),
+    ("Flint 1.1 reviewer", "recursive/flint-v1.1:free"),
+    ("Nemotron 3 Ultra reviewer", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+    ("OpenRouter Free Router reviewer", "openrouter/free"),
+)
+
+def is_free_model_id(model_id) -> bool:
+    """Paid-model guard: only :free variants / the free router may run."""
+    return bool(model_id) and (str(model_id).endswith(":free")
+                               or model_id == "openrouter/free")
 # Pre-switch ledger names -> current, for one-time state migration.
 LEGACY_AI_LEDGER_NAMES = {"GLM 5.3 analyst": ANALYST_NAME,
                           "Nemotron reviewer": REVIEWER_NAME,
@@ -369,6 +391,13 @@ class DailyBudget:
         if slot in self.used_by_key:
             secs = max(60, min(COOLDOWN_MAX_SECS, int(seconds)))
             self.cooldown_until[slot] = now + timedelta(seconds=secs)
+    def clear_cooldown(self, slots) -> None:
+        """Un-bench slots whose 429 was model-specific (reviewer
+        auto-swap): the key itself is fine, the old model was saturated.
+        Daily usage counts are NOT reset, and a daily-cap-exhausted key
+        stays exhausted (used == limit), so this cannot overspend."""
+        for slot in slots or []:
+            self.cooldown_until.pop(slot, None)
     def acquire(self, now: datetime | None = None, slots=None) -> str | None:
         """Consume one request from the least-used slot that still has
         budget and is not in 429 cooldown. Returns the slot, or None."""
@@ -433,11 +462,19 @@ class OpenRouterAdapter(MockAdapter):
     never spends AI budget.
     """
     autonomous = True
+    role = "ai"
     last_failure: dict | None = None
     def __init__(self, model_id: str | None = None):
         if model_id:
+            if not is_free_model_id(model_id):
+                raise ValueError(f"refusing non-free model id: {model_id}")
             self.model_id = model_id
         self.last_failure = None
+        # 429 evidence from the most recent round attempt, for the
+        # reviewer auto-swap trigger (paper_live): slots that 429'd and
+        # whether the round ultimately succeeded on some key.
+        self.last_429_slots: list[str] = []
+        self.last_round_succeeded = False
     def _record_failure(self, now, slot, error_type, detail,
                         http_status=None, cooldown_until=None):
         """Sanitized last-failure record for state/dashboard. The counter
@@ -502,6 +539,8 @@ class OpenRouterAdapter(MockAdapter):
         if budget is not None:
             budget.set_slots(slots)
         tried_any = False
+        self.last_429_slots = []
+        self.last_round_succeeded = False
         if budget is not None:  # least-used key first (round-robin)
             keys = sorted(keys, key=lambda k: budget.used_by_key.get(k[0], 0))
         for slot, _env, key in keys:
@@ -512,10 +551,12 @@ class OpenRouterAdapter(MockAdapter):
                 decisions = self._call_autonomous(items, portfolio, key,
                                                   opener=opener, key_slot=slot)
                 self.last_failure = None  # a real round clears the failure
+                self.last_round_succeeded = True
                 return decisions
             except Exception as e:
                 status = getattr(e, "code", None) or getattr(e, "status", None)
                 if status == 429:
+                    self.last_429_slots.append(slot)
                     daily, cooldown = classify_429(e, now)
                     until = None
                     if budget is not None:
@@ -679,12 +720,19 @@ class GrokAdapter(MockAdapter):
 
 class AnalystAdapter(OpenRouterAdapter):
     name = ANALYST_NAME; bias = 0; model_id = ANALYST_MODEL
+    role = "analyst"
 
 class ReviewerAdapter(OpenRouterAdapter):
     name = REVIEWER_NAME; bias = -7  # bias only in labeled mock fallback
     model_id = REVIEWER_MODEL
+    role = "reviewer"
+    def __init__(self, model_id: str | None = None, name: str | None = None):
+        super().__init__(model_id)
+        if name:
+            self.name = name
 
-def make_adapters(cfg: dict | None = None) -> list:
+def make_adapters(cfg: dict | None = None,
+                  reviewer: tuple[str, str] | None = None) -> list:
     """4 models, separate $100 paper ledger each (John, Dec 26 2026):
     Astra + Grok rubric mocks unchanged; Particle-1 + INTELLECT-4 AI-autonomous
     (own buy/sell/hold + size reasoning, no rubric gates) when a key is set.
@@ -692,7 +740,8 @@ def make_adapters(cfg: dict | None = None) -> list:
     cfg = cfg or {}
     return [AstraAdapter(), GrokAdapter(),
             AnalystAdapter(cfg.get("ai_analyst_model") or ANALYST_MODEL),
-            ReviewerAdapter(cfg.get("ai_reviewer_model") or REVIEWER_MODEL)]
+            ReviewerAdapter(*( (reviewer[1], reviewer[0]) if reviewer else
+                               (cfg.get("ai_reviewer_model") or REVIEWER_MODEL,)))]
 
 class PaperLedger:
     """Separate virtual ledger per model. $100 start, fees + slippage modeled."""

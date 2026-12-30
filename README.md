@@ -112,6 +112,25 @@ config.json, state, or logs — the code never stores or prints them (only
 the slot name key1/key2 appears in decision modes). Model IDs
 configurable: `ai_analyst_model` / `ai_reviewer_model` in config.json.
 
+## Reviewer auto-swap on repeat 429 (Dec 30, 2026)
+John: "If INTELLECT gets 429 again, then I want you to switch it out."
+The reviewer ledger now auto-swaps down a free-only chain (exact IDs
+verified against OpenRouter's public `/api/v1/models` catalog):
+INTELLECT-4 (`prime-intellect/intellect-4:free`) -> Nemotron 3.5
+Lightning (`nvidia/nemotron-3.5-lightning:free`) -> Flint 1.1
+(`recursive/flint-v1.1:free`) -> Nemotron 3 Ultra
+(`nvidia/nemotron-3-ultra-550b-a55b:free`) -> Free Models Router
+(`openrouter/free`, last resort, identity varies per call). GLM/Gemma
+are excluded (429-saturated Dec 30). Trigger: a round 429s on >=2
+distinct keys with no success, or 2 consecutive all-429 rounds; a
+one-key 429 followed by success never swaps. Swap is immediate with a
+same-cycle retry on the new model (model-specific key cooldowns cleared;
+daily attempt counts and daily-cap exhaustion are NOT reset), ledger
+cash/positions/trades carry over under the new name, Particle-1 and the
+other ledgers untouched, swap reason/time shown on the dashboard and
+persisted in state (`reviewer_fallback`, survives restarts via Gist).
+Paid model IDs are refused by a guard (`is_free_model_id`).
+
 ## Copycat fifth ledger: smart-money accumulation (Dec 30, 2026)
 John approved a copy-trading/smart-money ledger, pure rules, no AI.
 Honest data check: GMGN's smart-money leaderboard API returns 403 to

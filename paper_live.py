@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
                   ANALYST_MODEL, REVIEWER_MODEL, LEGACY_AI_LEDGER_NAMES,
+                  REVIEWER_FALLBACK_CHAIN, is_free_model_id,
                   openrouter_keys, openrouter_key_warnings,
                   TAKE_PROFIT_PCT, STOP_LOSS_PCT,
                   AI_DAILY_BUDGET, AI_AUTONOMOUS_INTERVAL_MINUTES)
@@ -266,6 +267,84 @@ def migrate_ai_model_switch(state: dict) -> dict:
             "note": "AI ledger(s) carried over; next AI round due immediately"}
     return state
 
+# --- Reviewer auto-swap on repeat 429 (John, Dec 30 2026 ~4:05 PM ET) ---
+# Trigger rule (prompt, anti-thrash): swap the reviewer model out when a
+# decision round 429s on >=2 DISTINCT keys with no success (proves it is
+# the model/provider, not one key -- John just added keys 3/4, so a fresh
+# 429 across keys is exactly his "gets 429 again" case), OR after 2
+# consecutive all-429 rounds (covers single-key-available rounds). A 429
+# on one key followed by success on the next never swaps. Swap happens
+# in the same cycle with an immediate retry on the next chain model when
+# budget remains; otherwise at the start of the next cycle. Ledger
+# cash/positions/trades carry over under the new name; Particle-1 and
+# the other ledgers are untouched. Chain is free-models-only (desk.py).
+REVIEWER_SWAP_RULE = ("swap on 429 across >=2 distinct keys in one round, "
+                      "or 2 consecutive all-429 rounds; immediate retry "
+                      "on next free model")
+
+def ensure_reviewer_fallback(state: dict) -> tuple[str, str]:
+    """Current (name, model_id) for the reviewer ledger, persisted in
+    state so swaps survive restarts via the Gist. Infers the chain
+    position from an existing ledger name on first run."""
+    fb = state.get("reviewer_fallback")
+    if not isinstance(fb, dict) or not is_free_model_id(fb.get("model_id")):
+        ledgers = state.get("ledgers") or {}
+        idx = next((i for i, (n, _m) in enumerate(REVIEWER_FALLBACK_CHAIN)
+                    if n in ledgers), 0)
+        name, model = REVIEWER_FALLBACK_CHAIN[idx]
+        fb = {"chain_index": idx, "name": name, "model_id": model,
+              "consecutive_429_rounds": 0, "swaps": [],
+              "trigger_rule": REVIEWER_SWAP_RULE,
+              "armed": "2026-12-30 (John: if INTELLECT gets 429 again, "
+                       "switch it out)"}
+        state["reviewer_fallback"] = fb
+    # Crash-safety: if a swap was recorded but the ledger record still
+    # sits under the previous chain name, carry it over now.
+    ledgers = state.setdefault("ledgers", {})
+    if fb["name"] not in ledgers:
+        for name, _m in REVIEWER_FALLBACK_CHAIN:
+            if name in ledgers:
+                rec = ledgers.pop(name); rec["model"] = fb["name"]
+                ledgers[fb["name"]] = rec
+                break
+    return fb["name"], fb["model_id"]
+
+def reviewer_should_swap(state: dict, slots_429) -> bool:
+    fb = state.get("reviewer_fallback") or {}
+    return (len(set(slots_429 or [])) >= 2
+            or int(fb.get("consecutive_429_rounds") or 0) >= 2)
+
+def perform_reviewer_swap(state: dict, now: str, slots_429,
+                          reason: str) -> tuple[str, str] | None:
+    """Advance the reviewer to the next free model in the chain.
+    Renames the persisted ledger record (carry-over), drops the old
+    model's round/failure records, records the swap. None if the
+    chain is exhausted (router is last; then it just keeps retrying)."""
+    fb = state["reviewer_fallback"]
+    idx = int(fb.get("chain_index") or 0)
+    if idx + 1 >= len(REVIEWER_FALLBACK_CHAIN):
+        return None
+    old_name, old_model = fb["name"], fb["model_id"]
+    new_name, new_model = REVIEWER_FALLBACK_CHAIN[idx + 1]
+    assert is_free_model_id(new_model)
+    ledgers = state.setdefault("ledgers", {})
+    if old_name in ledgers and new_name not in ledgers:
+        rec = ledgers.pop(old_name); rec["model"] = new_name
+        ledgers[new_name] = rec
+    for key in ("ai_autonomous", "last_ai_decisions", "ai_last_failures"):
+        (state.get(key) or {}).pop(old_name, None)
+    fb.update({"chain_index": idx + 1, "name": new_name,
+               "model_id": new_model, "consecutive_429_rounds": 0})
+    _cd = (state.get("ai_budget") or {}).get("cooldown_until") or {}
+    for _slot in set(slots_429 or []):
+        _cd.pop(_slot, None)  # model-specific bench; new model may retry
+    fb.setdefault("swaps", []).append(
+        {"at": now, "from_name": old_name, "from_model": old_model,
+         "to_name": new_name, "to_model": new_model,
+         "slots_429": sorted(set(slots_429 or [])), "reason": reason})
+    return old_name, new_name
+
+
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
               fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
               ai_opener=None, now_dt: datetime | None = None,
@@ -286,7 +365,19 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                 watch.append(mint); added.append(mint); snaps[mint] = s
         except Exception as e:
             errors.append(f"trending {mint[:8]}: {type(e).__name__}")
-    adapters = make_adapters(cfg)
+    now_dt = now_dt or datetime.now(timezone.utc)
+    reviewer = ensure_reviewer_fallback(state)
+    _fb = state["reviewer_fallback"]
+    _stored_fail = (state.get("ai_last_failures") or {}).get(reviewer[0]) or {}
+    if reviewer_should_swap(state, _stored_fail.get("slots_429")):
+        # Trigger met last cycle but no budget to retry then: swap now,
+        # before adapters/ledgers are built, so the new model rounds
+        # this cycle (no last_round_at under its name -> due).
+        if perform_reviewer_swap(state, now_dt.isoformat(),
+                                 _stored_fail.get("slots_429"),
+                                 "deferred swap: repeat 429 trigger met"):
+            reviewer = ensure_reviewer_fallback(state)
+    adapters = make_adapters(cfg, reviewer=reviewer)
     rubric_adapters = [a for a in adapters if not getattr(a, "autonomous", False)]
     ai_adapters = [a for a in adapters if getattr(a, "autonomous", False)]
     budget = DailyBudget(int(cfg.get("ai_daily_budget", AI_DAILY_BUDGET)),
@@ -307,7 +398,6 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                            PaperLedger(copycat_mod.COPYCAT_NAME))
     for led in ledgers.values():  # config wins, so thresholds stay tunable live
         led.take_profit_pct, led.stop_loss_pct = tp, sl
-    now_dt = now_dt or datetime.now(timezone.utc)
     now = now_dt.isoformat()
     # 1) collect valid snapshots
     valid: dict[str, tuple[str, Snapshot]] = {}
@@ -416,12 +506,52 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                     f"AI unavailable (OpenRouter daily budget {budget.used}/{budget.limit}) — holding",
                     "not enough daily AI budget left for both models; holding, no rubric fallback trade")
         else:
-            decisions = a.decide_autonomous(
-                items, _portfolio(led, state), budget=budget,
-                opener=ai_opener, now=now_dt, ai_enabled=ai_enabled)
+            while True:
+                decisions = a.decide_autonomous(
+                    items, _portfolio(led, state), budget=budget,
+                    opener=ai_opener, now=now_dt, ai_enabled=ai_enabled)
+                if getattr(a, "role", None) != "reviewer":
+                    break
+                # Reviewer auto-swap (John Dec 30): repeat 429 -> switch
+                # model out and retry NOW on the next free model, same
+                # ledger carried over. Success resets the streak; a
+                # one-key 429 then success never reaches here as failure.
+                fb = state["reviewer_fallback"]
+                if getattr(a, "last_round_succeeded", False):
+                    fb["consecutive_429_rounds"] = 0
+                    break
+                slots_429 = list(getattr(a, "last_429_slots", []) or [])
+                if not slots_429:
+                    break  # non-429 failure: labeled hold, no swap
+                fb["consecutive_429_rounds"] = \
+                    int(fb.get("consecutive_429_rounds") or 0) + 1
+                if not reviewer_should_swap(state, slots_429):
+                    break
+                budget.clear_cooldown(slots_429)
+                if budget.remaining(now_dt, key_slots or None) < 1:
+                    break  # swap deferred to next cycle start (stored)
+                swapped = perform_reviewer_swap(
+                    state, now, slots_429,
+                    f"{a.model_id} 429 on {sorted(set(slots_429))} "
+                    f"({fb['consecutive_429_rounds']} consecutive all-429 "
+                    "round(s)); John: switch it out")
+                if not swapped:
+                    break  # chain exhausted: router keeps retrying
+                old_name, new_name = swapped
+                ledgers[new_name] = ledgers.pop(old_name)
+                led = ledgers[new_name]; led.model = new_name
+                for pair in list(tp_sl_closed):
+                    if pair[0] == old_name:
+                        tp_sl_closed.add((new_name, pair[1]))
+                a.name, a.model_id = new_name, fb["model_id"]
+                a.last_failure = None
+                # loop: immediate retry round on the new model
             # Surface WHY a round failed (sanitized); a real round clears it.
             if getattr(a, "last_failure", None):
-                ai_last_failures[a.name] = a.last_failure
+                fail = dict(a.last_failure)
+                if getattr(a, "last_429_slots", None):
+                    fail["slots_429"] = sorted(set(a.last_429_slots))
+                ai_last_failures[a.name] = fail
             else:
                 ai_last_failures.pop(a.name, None)
             if ai_enabled and key_present:

@@ -105,9 +105,13 @@ def _failure_html(fail: dict) -> str:
             "The request counter counts attempts, so it rises even when "
             "a round fails and no position is taken.</p>")
 
+def ai_model_names(st: dict) -> tuple:
+    fb = st.get("reviewer_fallback") or {}
+    return (ANALYST_NAME, fb.get("name") or REVIEWER_NAME)
+
 def last_ai_decisions_html(st: dict) -> str:
     out = "<h2>Last AI decisions</h2>"
-    for name in AI_MODELS:
+    for name in ai_model_names(st):
         rec = _last_ai_decision(st, name)
         fail = _last_ai_failure(st, name)
         out += f"<section><h3>{html.escape(name)}</h3>"
@@ -189,12 +193,25 @@ def paper_live_html(st: dict | None = None) -> str:
     _p=st.get('persistence') or {}
     _persist=("Persistence: GitHub Gist (survives Render restarts)"+(f" — last error: {_p['error']}" if _p.get('error') else "") if _p.get('configured') else "Persistence: LOCAL FILE ONLY — Render restarts wipe ledgers until MEMECOIN_STATE_GIST_ID + GITHUB_GIST_TOKEN are set")
     _warn="".join(f"<p class=warn>{html.escape(w)}</p>" for w in (st.get('openrouter_key_warnings') or []))
+    _fb=st.get('reviewer_fallback') or {}
+    _rev_short=str(_fb.get('name') or REVIEWER_NAME).replace(' reviewer','')
+    _swaps=_fb.get('swaps') or []
+    _swap_html=""
+    if _swaps:
+        _last=_swaps[-1]
+        _swap_html=(f"<p class=warn>Reviewer auto-swapped {html.escape(str(_last.get('at','')))}: "
+                    f"{html.escape(str(_last.get('from_model','')))} -&gt; {html.escape(str(_last.get('to_model','')))} "
+                    f"({html.escape(str(_last.get('reason','')))}). Ledger carried over; "
+                    f"rule: {html.escape(str(_fb.get('trigger_rule','')))}.</p>")
+    elif _fb:
+        _swap_html=(f"<p>Reviewer auto-swap armed: {html.escape(str(_fb.get('model_id','')))} "
+                    f"will switch out on repeat 429 ({html.escape(str(_fb.get('trigger_rule','')))}).</p>")
     _sw=st.get('ai_model_switch') or {}
     _switch=(f"<p>AI models switched {html.escape(str(_sw.get('at',''))[:10])}: "
              f"{html.escape(str(_sw.get('from','')))} -&gt; "
              f"{html.escape(str(_sw.get('to','')))} (less congested free models; "
              f"ledgers carried over).</p>") if _sw else ""
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}<p>AI autonomous Particle-1/INTELLECT-4 (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · Particle-1/INTELLECT-4 AI decides buy/sell/hold + size, no rubric gates · Copycat smart-money accumulation rules (no AI, GeckoTerminal pool trades, $5 entries) · all five: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st) + copycat_html(st)
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}{_swap_html}<p>AI autonomous Particle-1/{html.escape(_rev_short)} (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · Particle-1/{html.escape(_rev_short)} AI decides buy/sell/hold + size, no rubric gates · Copycat smart-money accumulation rules (no AI, GeckoTerminal pool trades, $5 entries) · all five: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st) + copycat_html(st)
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"
