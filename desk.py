@@ -5,7 +5,7 @@ No wallet, signing, transactions, real orders, or buy/sell alerts.
 Scores are a descriptive 0-100 rubric, NOT a probability of profit.
 """
 from __future__ import annotations
-import json, math, os, urllib.error, urllib.request
+import json, math, os, re, urllib.error, urllib.request
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -215,6 +215,74 @@ def classify_429(e, now: datetime | None = None) -> tuple[bool, int]:
         secs = COOLDOWN_DEFAULT_SECS
     return False, int(max(60, min(COOLDOWN_MAX_SECS, secs)))
 
+class OpenRouterCallError(Exception):
+    """OpenRouter returned an error payload (possibly inside HTTP 200)."""
+    def __init__(self, detail: str, code=None):
+        super().__init__(detail)
+        self.detail = detail
+        self.code = code
+        self.status = code
+
+def _sanitize_error_text(text) -> str:
+    """Short, dashboard-safe error detail: no keys, no raw bodies."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    s = re.sub(r"(?i)bearer\s+\S+", "Bearer [redacted]", s)
+    s = re.sub(r"sk-[A-Za-z0-9_-]+", "[redacted]", s)
+    return s[:220]
+
+def _error_detail(e) -> str:
+    """Sanitized one-line reason for a failed AI call (never a key/body)."""
+    if isinstance(e, OpenRouterCallError):
+        return _sanitize_error_text(e.detail)
+    # HTTPError: pull only error.message out of the JSON body, capped.
+    try:
+        raw = e.read(4096) if hasattr(e, "read") else None
+        if raw:
+            body = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            try:
+                parsed = json.loads(body)
+                err = parsed.get("error") if isinstance(parsed, dict) else None
+                msg = (err.get("message") if isinstance(err, dict) else None) \
+                    or (parsed.get("message") if isinstance(parsed, dict) else None)
+                if msg:
+                    return _sanitize_error_text(msg)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    msg = getattr(e, "msg", None) or str(e)
+    return _sanitize_error_text(msg) or type(e).__name__
+
+def _parse_decisions(content: str) -> list:
+    """Parse the model's decisions list, salvaging complete decision
+    objects from a truncated reply instead of failing the whole round.
+    (Dec 30, 2026: 20 tokens x reasoned decisions in 2000 max_tokens with
+    mandatory max-effort reasoning plausibly truncated every reply, so the
+    counter rose +2/round with zero recorded rounds.)"""
+    try:
+        parsed = json.loads(content[content.index("{"):content.rindex("}") + 1])
+        raw = parsed.get("decisions") if isinstance(parsed, dict) else None
+        if isinstance(raw, dict):  # {mint: decision} shape
+            raw = [{"token": k, **v} for k, v in raw.items()
+                   if isinstance(v, dict)]
+        if isinstance(raw, list):
+            return raw
+    except Exception:
+        pass
+    decoder, salvaged = json.JSONDecoder(), []
+    for m in re.finditer(r"\{", content):
+        try:
+            obj, _ = decoder.raw_decode(content[m.start():])
+        except Exception:
+            continue
+        if isinstance(obj, dict) and obj.get("token") and obj.get("action"):
+            if obj["token"] not in {d.get("token") for d in salvaged}:
+                salvaged.append(obj)
+    if salvaged:
+        return salvaged
+    raise ValueError("AI reply was not valid JSON (possibly truncated); "
+                     "no complete decisions could be salvaged")
+
 class DailyBudget:
     """Persisted daily request guard shared by both AI models, PER KEY.
 
@@ -354,9 +422,23 @@ class OpenRouterAdapter(MockAdapter):
     never spends AI budget.
     """
     autonomous = True
+    last_failure: dict | None = None
     def __init__(self, model_id: str | None = None):
         if model_id:
             self.model_id = model_id
+        self.last_failure = None
+    def _record_failure(self, now, slot, error_type, detail,
+                        http_status=None, cooldown_until=None):
+        """Sanitized last-failure record for state/dashboard. The counter
+        counts attempts, so a rising counter with no positions must be
+        explainable on the dashboard, not silent (John, Dec 30, 2026)."""
+        self.last_failure = {
+            "model": self.name, "model_id": self.model_id,
+            "timestamp": now.isoformat(), "key_slot": slot,
+            "error_type": error_type, "http_status": http_status,
+            "detail": _sanitize_error_text(detail),
+            "cooldown_until": cooldown_until}
+        return self.last_failure
     def assess(self, s: Snapshot, **kw) -> dict:
         return self.rubric_assessment(s)
     # --- decision helpers -------------------------------------------------
@@ -395,12 +477,16 @@ class OpenRouterAdapter(MockAdapter):
                           opener=None, now: datetime | None = None,
                           ai_enabled: bool = True) -> dict:
         """One batched AI decision round. items=[(mint, symbol, Snapshot)]."""
+        now = now or datetime.now(timezone.utc)
         if not ai_enabled:
+            self._record_failure(now, None, "AIDisabled",
+                                 "AI disabled in config")
             return self.mock_fallback_decisions(items, "AI disabled in config")
         keys = openrouter_keys()
         if not keys:
+            self._record_failure(now, None, "NoAPIKey",
+                                 "no OPENROUTER_API_KEY in env")
             return self.mock_fallback_decisions(items, "no OPENROUTER_API_KEY in env")
-        now = now or datetime.now(timezone.utc)
         slots = [slot for slot, _, _ in keys]
         if budget is not None:
             budget.set_slots(slots)
@@ -412,23 +498,44 @@ class OpenRouterAdapter(MockAdapter):
                 continue  # this key's daily budget is spent; rotate
             tried_any = True
             try:
-                return self._call_autonomous(items, portfolio, key,
-                                             opener=opener, key_slot=slot)
+                decisions = self._call_autonomous(items, portfolio, key,
+                                                  opener=opener, key_slot=slot)
+                self.last_failure = None  # a real round clears the failure
+                return decisions
             except Exception as e:
-                if getattr(e, "code", None) == 429 or \
-                        getattr(e, "status", None) == 429:
+                status = getattr(e, "code", None) or getattr(e, "status", None)
+                if status == 429:
+                    daily, cooldown = classify_429(e, now)
+                    until = None
                     if budget is not None:
-                        daily, cooldown = classify_429(e, now)
                         if daily:  # body names the daily free-model cap
                             budget.mark_exhausted(slot, now)
                         else:      # transient upstream 429: bench, rotate
                             budget.mark_cooldown(slot, cooldown, now)
+                            until = budget.cooldown_until.get(slot)
+                    self._record_failure(
+                        now, slot, type(e).__name__,
+                        "rate limited (429, daily free-model cap) — key "
+                        "exhausted for today" if daily else
+                        "rate limited (429, transient) — key in cooldown, "
+                        "rotated to next key",
+                        http_status=429,
+                        cooldown_until=until.isoformat() if until else None)
                     continue  # rate-limited key: rotate to the next one
-                # HTTP, timeout, bad JSON: hold, labeled
+                # HTTP, timeout, bad JSON: hold, labeled, reason surfaced.
+                # No rotation: a non-429 failure (dead model, bad request,
+                # truncated reply) would fail identically on the next key
+                # and only burn another counted attempt.
+                detail = _error_detail(e)
+                self._record_failure(now, slot, type(e).__name__, detail,
+                                     http_status=status)
+                label = f"{type(e).__name__} {status}" if status \
+                    else type(e).__name__
                 return self.hold_decisions(
                     items,
-                    f"MOCK fallback (OpenRouter failed: {type(e).__name__}) — holding, no rubric trade",
-                    "AI call failed; holding this round rather than trading on the rubric")
+                    f"MOCK fallback (OpenRouter failed: {label}) — holding, no rubric trade",
+                    f"AI call failed ({label}: {detail}); holding this "
+                    "round rather than trading on the rubric")
         if tried_any:  # every usable key returned 429
             return self.hold_decisions(
                 items,
@@ -440,12 +547,20 @@ class OpenRouterAdapter(MockAdapter):
         if cooled and budget.remaining(now, slots) == 0 and \
                 budget.used < budget.limit:
             until = min(budget.cooldown_until[s] for s in cooled)
+            self._record_failure(now, None, "RateLimitCooldown",
+                                 "all keys in 429 cooldown",
+                                 http_status=429,
+                                 cooldown_until=until.isoformat())
             return self.hold_decisions(
                 items,
                 f"AI unavailable (OpenRouter keys in 429 cooldown until "
                 f"{until.isoformat()}) — holding",
                 "transient rate limit cooldown, not daily budget; holding "
                 "until cooldown clears, no rubric fallback trade")
+        self._record_failure(
+            now, None, "DailyBudgetExhausted",
+            f"daily AI budget exhausted {budget.used}/{budget.limit}"
+            if budget is not None else "daily AI budget exhausted")
         return self.hold_decisions(
             items,
             f"AI unavailable (OpenRouter daily budget exhausted {budget.used}/{budget.limit}) — holding",
@@ -471,25 +586,50 @@ class OpenRouterAdapter(MockAdapter):
             "take-profit/stop-loss levels in the portfolio data; paper fills pay "
             "0.25% fee + slippage. For buy: size_pct_of_cash 0-100 (total buys "
             "should not exceed 100% of cash; buying a held token adds to it). "
-            "For sell: sell_pct_of_position 0-100. Reply with JSON only: "
+            "For sell: sell_pct_of_position 0-100. Keep reasoning under 25 "
+            "words per token and risks to at most 2 short strings, so the "
+            "full JSON fits. Reply with JSON only: "
             '{"decisions": [{"token": "<mint>", "action": "buy|sell|hold", '
             '"size_pct_of_cash": <number>, "sell_pct_of_position": <number>, '
             '"confidence": <0-100>, "reasoning": "<why, specific to the data>", '
             '"risks": ["<short strings>"]}]}.\n'
             "Data: " + json.dumps(payload))
+        # max_tokens/reasoning: GLM 5.3 free has MANDATORY reasoning at
+        # max effort by default (OpenRouter catalog, Dec 30, 2026); at
+        # 2000 max_tokens the reasoning could starve/truncate the JSON
+        # answer for up to 20 tokens, failing every round while the
+        # attempt counter still rose. Low effort + excluded reasoning +
+        # a larger cap keep the answer itself intact. Both models list
+        # "reasoning" in supported_parameters.
         req = urllib.request.Request(OPENROUTER_URL, data=json.dumps({
-            "model": self.model_id, "temperature": 0.2, "max_tokens": 2000,
+            "model": self.model_id, "temperature": 0.2, "max_tokens": 6000,
+            "reasoning": {"effort": "low", "exclude": True},
             "messages": [{"role": "user", "content": prompt}]}).encode(),
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {key}",
                      "X-Title": "memecoin-research-desk"})
         open_fn = opener or urllib.request.urlopen
-        with open_fn(req, timeout=60) as r:
-            content = json.load(r)["choices"][0]["message"]["content"]
-        parsed = json.loads(content[content.index("{"):content.rindex("}") + 1])
-        raw = parsed.get("decisions")
-        if not isinstance(raw, list):
-            raise ValueError("AI reply missing decisions list")
+        with open_fn(req, timeout=90) as r:
+            data = json.load(r)
+        if isinstance(data, dict) and data.get("error"):
+            err = data["error"] if isinstance(data["error"], dict) else {}
+            raise OpenRouterCallError(
+                _sanitize_error_text(err.get("message") or data["error"]),
+                code=err.get("code"))
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not choices:
+            raise OpenRouterCallError("OpenRouter reply had no choices")
+        message = choices[0].get("message") or {}
+        content = message.get("content")
+        if isinstance(content, list):  # content-parts shape
+            content = "".join(str(p.get("text", "")) for p in content
+                              if isinstance(p, dict))
+        if not content or not str(content).strip():
+            raise OpenRouterCallError(
+                "AI reply had empty content (finish_reason="
+                f"{choices[0].get('finish_reason')}); reasoning may have "
+                "consumed the token budget")
+        raw = _parse_decisions(str(content))
         by_token = {}
         for d in raw:
             if isinstance(d, dict) and d.get("token") not in by_token:

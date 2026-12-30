@@ -312,6 +312,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
     last_ai_decisions = state.setdefault("last_ai_decisions", {})
+    ai_last_failures = state.setdefault("ai_last_failures", {})
     for a in ai_adapters:  # backfill once from rounds stored before this field
         if a.name not in last_ai_decisions:
             derived = _last_ai_decision_from_state(
@@ -346,6 +347,12 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             cooled = budget.cooldown_slots(now_dt)
             if cooled and budget.used < budget.limit:
                 until = min(budget.cooldown_until[s] for s in cooled)
+                ai_last_failures[a.name] = {
+                    "model": a.name, "model_id": a.model_id,
+                    "timestamp": now, "key_slot": None,
+                    "error_type": "RateLimitCooldown", "http_status": 429,
+                    "detail": "all keys in 429 cooldown",
+                    "cooldown_until": until.isoformat()}
                 decisions = a.hold_decisions(
                     items,
                     f"AI unavailable (OpenRouter keys in 429 cooldown until "
@@ -353,6 +360,13 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                     "transient rate limit cooldown, not daily budget; "
                     "holding until cooldown clears, no rubric fallback trade")
             else:
+                ai_last_failures[a.name] = {
+                    "model": a.name, "model_id": a.model_id,
+                    "timestamp": now, "key_slot": None,
+                    "error_type": "DailyBudgetExhausted",
+                    "http_status": None,
+                    "detail": f"daily AI budget {budget.used}/{budget.limit}",
+                    "cooldown_until": None}
                 decisions = a.hold_decisions(
                     items,
                     f"AI unavailable (OpenRouter daily budget {budget.used}/{budget.limit}) — holding",
@@ -361,6 +375,11 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             decisions = a.decide_autonomous(
                 items, _portfolio(led, state), budget=budget,
                 opener=ai_opener, now=now_dt, ai_enabled=ai_enabled)
+            # Surface WHY a round failed (sanitized); a real round clears it.
+            if getattr(a, "last_failure", None):
+                ai_last_failures[a.name] = a.last_failure
+            else:
+                ai_last_failures.pop(a.name, None)
             if ai_enabled and key_present:
                 ai_round_ran = True
                 ai_state[a.name] = {"last_round_at": now, "decisions": decisions}

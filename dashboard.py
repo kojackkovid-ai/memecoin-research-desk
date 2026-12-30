@@ -64,11 +64,55 @@ def _last_ai_decision(st: dict, name: str) -> dict | None:
             "summary": " · ".join(f"{a} {counts[a]}" for a in counts),
             "decisions": rows}
 
+def _last_ai_failure(st: dict, name: str) -> dict | None:
+    """Sanitized last AI failure: stored record, else derived from a
+    persisted legacy round whose mode says the call failed/was unavailable
+    (so the reason shows immediately, before the next round runs)."""
+    rec = (st.get("ai_last_failures") or {}).get(name)
+    if isinstance(rec, dict) and rec.get("detail"):
+        return rec
+    legacy = (st.get("ai_autonomous") or {}).get(name) or {}
+    decisions = legacy.get("decisions") or {}
+    for d in decisions.values():
+        if not isinstance(d, dict):
+            continue
+        mode = str(d.get("mode", ""))
+        if "OpenRouter failed" in mode or mode.startswith("AI unavailable"):
+            reasons = d.get("reasons") or []
+            return {"model": name, "model_id": d.get("model_id"),
+                    "timestamp": legacy.get("last_round_at"),
+                    "key_slot": None, "error_type": None,
+                    "http_status": None,
+                    "detail": (reasons[0] if reasons else mode),
+                    "cooldown_until": None}
+    return None
+
+def _failure_html(fail: dict) -> str:
+    bits = [str(fail.get("timestamp") or "time unknown")]
+    if fail.get("model_id"):
+        bits.append(str(fail["model_id"]))
+    if fail.get("key_slot"):
+        bits.append(str(fail["key_slot"]))
+    if fail.get("error_type"):
+        bits.append(str(fail["error_type"])
+                    + (f" {fail['http_status']}" if fail.get("http_status") else ""))
+    if fail.get("cooldown_until"):
+        bits.append(f"cooldown until {fail['cooldown_until']}")
+    return (f"<p class=warn>Last AI attempt failed — "
+            f"{html.escape(' · '.join(bits))}: "
+            f"{html.escape(str(fail.get('detail') or ''))} "
+            "The request counter counts attempts, so it rises even when "
+            "a round fails and no position is taken.</p>")
+
 def last_ai_decisions_html(st: dict) -> str:
     out = "<h2>Last AI decisions</h2>"
     for name in AI_MODELS:
         rec = _last_ai_decision(st, name)
+        fail = _last_ai_failure(st, name)
         out += f"<section><h3>{html.escape(name)}</h3>"
+        if fail and (not rec or str(fail.get("timestamp") or "") >=
+                     str(rec.get("timestamp") or "")):
+            out += _failure_html(fail)
         if not rec:
             out += "<p>No AI decision round recorded yet.</p></section>"
             continue
@@ -109,7 +153,7 @@ def paper_live_html(st: dict | None = None) -> str:
     _p=st.get('persistence') or {}
     _persist=("Persistence: GitHub Gist (survives Render restarts)"+(f" — last error: {_p['error']}" if _p.get('error') else "") if _p.get('configured') else "Persistence: LOCAL FILE ONLY — Render restarts wipe ledgers until MEMECOIN_STATE_GIST_ID + GITHUB_GIST_TOKEN are set")
     _warn="".join(f"<p class=warn>{html.escape(w)}</p>" for w in (st.get('openrouter_key_warnings') or []))
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}<p>AI autonomous GLM/Nemotron (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests today{(' ('+_keys+')') if _keys else ''}.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · GLM/Nemotron AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st)
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}<p>AI autonomous GLM/Nemotron (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · GLM/Nemotron AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st)
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"
