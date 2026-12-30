@@ -343,10 +343,20 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
                 f"next AI decision round in ~{interval_min:g} min cadence; "
                 "TP/SL safety still checked every cycle")
         elif ai_enabled and key_present and not budget_ok:
-            decisions = a.hold_decisions(
-                items,
-                f"AI unavailable (OpenRouter daily budget {budget.used}/{budget.limit}) — holding",
-                "not enough daily AI budget left for both models; holding, no rubric fallback trade")
+            cooled = budget.cooldown_slots(now_dt)
+            if cooled and budget.used < budget.limit:
+                until = min(budget.cooldown_until[s] for s in cooled)
+                decisions = a.hold_decisions(
+                    items,
+                    f"AI unavailable (OpenRouter keys in 429 cooldown until "
+                    f"{until.isoformat()}) — holding",
+                    "transient rate limit cooldown, not daily budget; "
+                    "holding until cooldown clears, no rubric fallback trade")
+            else:
+                decisions = a.hold_decisions(
+                    items,
+                    f"AI unavailable (OpenRouter daily budget {budget.used}/{budget.limit}) — holding",
+                    "not enough daily AI budget left for both models; holding, no rubric fallback trade")
         else:
             decisions = a.decide_autonomous(
                 items, _portfolio(led, state), budget=budget,

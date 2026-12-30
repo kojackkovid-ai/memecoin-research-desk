@@ -7,7 +7,8 @@ Scores are a descriptive 0-100 rubric, NOT a probability of profit.
 from __future__ import annotations
 import json, math, os, urllib.error, urllib.request
 from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -144,27 +145,116 @@ class MockAdapter:
     def assess(self, s: Snapshot, **kw) -> dict:
         return self.rubric_assessment(s)
 
+BUDGET_VERSION = 2
+COOLDOWN_DEFAULT_SECS = 30 * 60
+COOLDOWN_MAX_SECS = 60 * 60
+# Only a 429 whose body clearly names the DAILY free-model cap may exhaust
+# a key for the day. Free-model 429s are commonly transient upstream /
+# provider rate limits; marking those exhausted idled GLM/Nemotron for two
+# days (Dec 28-30, 2026: after each midnight-UTC reset the first round
+# 429'd on both keys, both were marked 48/48, AI held all day).
+_DAILY_429_MARKERS = ("free-models-per-day", "free models per day",
+                      "models-per-day", "per day", "daily limit",
+                      "daily cap", "requests per day", "daily quota")
+
+def _header(headers, name):
+    try:
+        v = headers.get(name) if headers is not None else None
+    except Exception:
+        v = None
+    if v is None and headers is not None:
+        try:
+            v = headers.get(name.lower())
+        except Exception:
+            v = None
+    return v
+
+def classify_429(e, now: datetime | None = None) -> tuple[bool, int]:
+    """(is_daily_limit, cooldown_seconds) for an OpenRouter HTTP 429.
+
+    Reads the error body/headers safely; never raises, never logs the body.
+    Transient 429 -> cooldown (Retry-After / X-RateLimit-Reset if sane,
+    capped 60 min; default 30 min). Daily-cap 429 -> exhaust for the day."""
+    now = now or datetime.now(timezone.utc)
+    body = ""
+    try:
+        raw = e.read(4096) if hasattr(e, "read") else None
+        if raw:
+            body = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+    except Exception:
+        body = ""
+    text = (body + " " + str(getattr(e, "msg", "") or "")).lower()
+    if any(m in text for m in _DAILY_429_MARKERS):
+        return True, 0
+    headers = getattr(e, "headers", None) or getattr(e, "hdrs", None)
+    secs = None
+    retry = _header(headers, "Retry-After")
+    if retry is not None:
+        try:
+            secs = float(retry)
+        except (TypeError, ValueError):
+            try:
+                when = parsedate_to_datetime(str(retry))
+                if when is not None:
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    secs = (when - now).total_seconds()
+            except Exception:
+                secs = None
+    if secs is None:
+        reset = _header(headers, "X-RateLimit-Reset")
+        if reset is not None:
+            try:
+                ts = float(reset)
+                if ts > 1e12:      # epoch milliseconds
+                    ts /= 1000.0
+                secs = ts - now.timestamp()
+            except (TypeError, ValueError):
+                secs = None
+    if secs is None or secs <= 0:
+        secs = COOLDOWN_DEFAULT_SECS
+    return False, int(max(60, min(COOLDOWN_MAX_SECS, secs)))
+
 class DailyBudget:
     """Persisted daily request guard shared by both AI models, PER KEY.
 
     limit is requests/day for EACH key (48); with key1+key2 set the total
-    is 96/day. Key1 is spent first; key2 only once key1's budget is gone
-    or a 429 marks it exhausted for the day. Counts ATTEMPTS (a failed
-    call may still count against the free cap). Resets on UTC date change.
-    Serializes to/from plain dict for the state file; the pre-rotation
-    state format {"date", "used", "limit"} loads as key1 usage.
-    """
+    is 96/day. Least-used key first. Counts ATTEMPTS (a failed call may
+    still count against the free cap). Resets on UTC date change.
+    A transient 429 puts only that slot on a persisted cooldown (see
+    classify_429); only a daily-cap 429 exhausts it. Serializes to/from
+    plain dict for the state file (format version 2).
+    One-time unstick: state saved by pre-v2 code has used_by_key inflated
+    to 48/48 by old 429 marking, so loading it resets usage to 0 for the
+    current UTC date (slots preserved; the provider still enforces real
+    caps, and a true daily-limit 429 re-marks exhausted)."""
     def __init__(self, limit: int = AI_DAILY_BUDGET, state: dict | None = None):
         self.limit_per_key = max(0, int(limit))
         state = state or {}
         self.date = state.get("date")
-        by_key = state.get("used_by_key")
-        if isinstance(by_key, dict):
-            self.used_by_key = {slot: int(by_key.get(slot, 0))
-                                for slot, *_ in OPENROUTER_KEY_ENVS}
-        else:  # legacy single-key state: all usage was on key1
+        self.cooldown_until: dict[str, datetime] = {}
+        if state and state.get("version") != BUDGET_VERSION:
+            # pre-v2 state: usage was inflated by 429 marking; unstick once
             self.used_by_key = {slot: 0 for slot, *_ in OPENROUTER_KEY_ENVS}
-            self.used_by_key["key1"] = int(state.get("used", 0))
+            self.date = datetime.now(timezone.utc).date().isoformat()
+        else:
+            by_key = state.get("used_by_key")
+            if isinstance(by_key, dict):
+                self.used_by_key = {slot: int(by_key.get(slot, 0))
+                                    for slot, *_ in OPENROUTER_KEY_ENVS}
+            else:  # legacy single-key state: all usage was on key1
+                self.used_by_key = {slot: 0 for slot, *_ in OPENROUTER_KEY_ENVS}
+                self.used_by_key["key1"] = int(state.get("used", 0))
+            for slot, until in (state.get("cooldown_until") or {}).items():
+                if slot not in self.used_by_key:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(str(until))
+                except ValueError:
+                    continue
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                self.cooldown_until[slot] = dt
         slots = state.get("slots")
         self.slots = [s for s in slots if s in self.used_by_key] \
             if isinstance(slots, list) and slots else ["key1"]
@@ -183,14 +273,32 @@ class DailyBudget:
         if self.date != today:
             self.date = today
             self.used_by_key = {slot: 0 for slot, *_ in OPENROUTER_KEY_ENVS}
+            self.cooldown_until = {}
+    def in_cooldown(self, slot: str, now: datetime | None = None) -> bool:
+        now = now or datetime.now(timezone.utc)
+        until = self.cooldown_until.get(slot)
+        return until is not None and until > now
+    def cooldown_slots(self, now: datetime | None = None) -> list[str]:
+        now = now or datetime.now(timezone.utc)
+        self._roll(now)
+        return [s for s in self.slots if self.in_cooldown(s, now)]
+    def mark_cooldown(self, slot: str, seconds: int,
+                      now: datetime | None = None):
+        """Transient 429: bench this slot briefly, do NOT exhaust it."""
+        now = now or datetime.now(timezone.utc)
+        self._roll(now)
+        if slot in self.used_by_key:
+            secs = max(60, min(COOLDOWN_MAX_SECS, int(seconds)))
+            self.cooldown_until[slot] = now + timedelta(seconds=secs)
     def acquire(self, now: datetime | None = None, slots=None) -> str | None:
         """Consume one request from the least-used slot that still has
-        budget (round-robin across keys, so every key shows real use and
-        no key is drained first). Returns the slot, or None if all spent."""
-        self._roll(now or datetime.now(timezone.utc))
+        budget and is not in 429 cooldown. Returns the slot, or None."""
+        now = now or datetime.now(timezone.utc)
+        self._roll(now)
         for slot in sorted(slots or self.slots,
                            key=lambda s: self.used_by_key.get(s, 0)):
             if slot in self.used_by_key and \
+                    not self.in_cooldown(slot, now) and \
                     self.used_by_key[slot] < self.limit_per_key:
                 self.used_by_key[slot] += 1
                 return slot
@@ -201,22 +309,29 @@ class DailyBudget:
         self.set_slots(slots)
         return self.acquire(now, slots) is not None
     def mark_exhausted(self, slot: str, now: datetime | None = None):
-        """429 from OpenRouter: treat that key as spent for today."""
+        """Daily-cap 429 only: treat that key as spent for today."""
         self._roll(now or datetime.now(timezone.utc))
         if slot in self.used_by_key:
             self.used_by_key[slot] = max(self.used_by_key[slot],
                                          self.limit_per_key)
+            self.cooldown_until.pop(slot, None)
     def remaining(self, now: datetime | None = None, slots=None) -> int:
-        self._roll(now or datetime.now(timezone.utc))
+        now = now or datetime.now(timezone.utc)
+        self._roll(now)
         if slots:
             self.set_slots(slots)
         return sum(max(0, self.limit_per_key - self.used_by_key[s])
-                   for s in self.slots)
+                   for s in self.slots if not self.in_cooldown(s, now))
     def to_dict(self, now: datetime | None = None) -> dict:
-        self._roll(now or datetime.now(timezone.utc))
-        return {"date": self.date, "used": self.used, "limit": self.limit,
+        now = now or datetime.now(timezone.utc)
+        self._roll(now)
+        return {"version": BUDGET_VERSION, "date": self.date,
+                "used": self.used, "limit": self.limit,
                 "limit_per_key": self.limit_per_key, "slots": list(self.slots),
-                "used_by_key": dict(self.used_by_key)}
+                "used_by_key": dict(self.used_by_key),
+                "cooldown_until": {s: dt.isoformat() for s, dt
+                                   in self.cooldown_until.items()
+                                   if dt > now}}
 
 class OpenRouterAdapter(MockAdapter):
     """AI-autonomous paper trader (GLM / Nemotron).
@@ -303,18 +418,34 @@ class OpenRouterAdapter(MockAdapter):
                 if getattr(e, "code", None) == 429 or \
                         getattr(e, "status", None) == 429:
                     if budget is not None:
-                        budget.mark_exhausted(slot, now)
+                        daily, cooldown = classify_429(e, now)
+                        if daily:  # body names the daily free-model cap
+                            budget.mark_exhausted(slot, now)
+                        else:      # transient upstream 429: bench, rotate
+                            budget.mark_cooldown(slot, cooldown, now)
                     continue  # rate-limited key: rotate to the next one
                 # HTTP, timeout, bad JSON: hold, labeled
                 return self.hold_decisions(
                     items,
                     f"MOCK fallback (OpenRouter failed: {type(e).__name__}) — holding, no rubric trade",
                     "AI call failed; holding this round rather than trading on the rubric")
-        if tried_any:  # every key returned 429
+        if tried_any:  # every usable key returned 429
             return self.hold_decisions(
                 items,
                 "MOCK fallback (OpenRouter failed: HTTPError 429 on all keys) — holding, no rubric trade",
-                "all OpenRouter keys rate-limited; holding this round rather than trading on the rubric")
+                "all OpenRouter keys rate-limited (transient 429s bench a key "
+                "in cooldown, only a daily-cap 429 exhausts it); holding "
+                "this round rather than trading on the rubric")
+        cooled = budget.cooldown_slots(now) if budget is not None else []
+        if cooled and budget.remaining(now, slots) == 0 and \
+                budget.used < budget.limit:
+            until = min(budget.cooldown_until[s] for s in cooled)
+            return self.hold_decisions(
+                items,
+                f"AI unavailable (OpenRouter keys in 429 cooldown until "
+                f"{until.isoformat()}) — holding",
+                "transient rate limit cooldown, not daily budget; holding "
+                "until cooldown clears, no rubric fallback trade")
         return self.hold_decisions(
             items,
             f"AI unavailable (OpenRouter daily budget exhausted {budget.used}/{budget.limit}) — holding",

@@ -48,9 +48,10 @@ class TestFourKeys(unittest.TestCase):
                                 for w in openrouter_key_warnings()))
 
     def test_legacy_budget_state_fills_new_slots(self):
+        # pre-v2 state: one-time unstick resets inflated usage to 0
         b = DailyBudget(48, {"date": "2999-01-01", "used": 5})
         self.assertEqual(b.used_by_key,
-                         {"key1": 5, "key2": 0, "key3": 0, "key4": 0})
+                         {"key1": 0, "key2": 0, "key3": 0, "key4": 0})
 
 
 class FakeResp(io.BytesIO):
