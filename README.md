@@ -73,8 +73,8 @@ Real prices, virtual money only — no wallet/keys/signing/orders.
 Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`
 (file lock prevents overlap; DexScreener/RPC public rate limits respected).
 
-## OpenRouter free AI-autonomous models + 4 ledgers (updated Dec 30, 2026)
-Four models, separate $100 virtual ledger each. **Astra analyst** and
+## OpenRouter free AI-autonomous models + 5 ledgers (updated Dec 30, 2026)
+Five ledgers, separate $100 virtual ledger each. **Astra analyst** and
 **Grok reviewer** are the original rubric mocks, unchanged (enter >=45 at
 20% of cash, exit <40; ledgers preserved). **Particle-1 analyst**
 (`particle-ai/particle-1:free`) and **INTELLECT-4 reviewer**
@@ -92,7 +92,7 @@ latest real AI round is persisted in state as `last_ai_decisions`
 (timestamp, buy/sell/hold summary, per-token action + reasoning) and shown
 under **Last AI decisions** on the dashboard; budget-exhausted and
 between-round holds never overwrite that reasoning.
-Hard safety kept for all four: paper only, take-profit +50% / stop-loss -30%
+Hard safety kept for all five: paper only, take-profit +50% / stop-loss -30%
 force-close checked every 5-min cycle before any decision (never re-bought
 the same cycle), 0.25% fee + slippage, sizes clamped to cash/position.
 Budget: free tier is ~50 requests/day per key, so AI rounds are paced by
@@ -112,8 +112,26 @@ config.json, state, or logs — the code never stores or prints them (only
 the slot name key1/key2 appears in decision modes). Model IDs
 configurable: `ai_analyst_model` / `ai_reviewer_model` in config.json.
 
+## Copycat fifth ledger: smart-money accumulation (Dec 30, 2026)
+John approved a copy-trading/smart-money ledger, pure rules, no AI.
+Honest data check: GMGN's smart-money leaderboard API returns 403 to
+scripted requests, Birdeye wallet-PnL needs a key/paid tier, and Solana
+public RPC `getSignaturesForAddress` 429s — so mirroring proven wallets
+anywhere is not feasible free/keyless. **Copycat (smart-money
+accumulation)** is the closest honest proxy, labeled as such: GeckoTerminal's
+free keyless pool-trades API (wallet/side/price/volume per trade) on watch
+tokens; signal = >=3 distinct wallets buying >=$50 each, >=$300 buy volume
+vs <=1/3 sell volume in 20m, no wallet >60% of buys (wash guard), mint+freeze
+revoked, top10 <=60%, liquidity >=$25k. Entry $5 at the CURRENT price when
+the 5-min cycle sees it (delay + premium vs their average entry recorded;
+chasing >30% above their average is skipped), max 5 open, TP +50% / SL -30%,
+72h max hold, 24h re-entry cooldown. If proven wallets are ever added to
+config `copycat_wallets`, their buys on watch tokens trigger directly
+(true copy, watch-universe only). Dashboard shows every signal/skipped
+near-signal with wallets and evidence.
+
 ## Persistence + up to 4 OpenRouter keys (Dec 28, 2026)
-Render free-tier disk is ephemeral: restarts used to wipe all four ledgers,
+Render free-tier disk is ephemeral: restarts used to wipe all ledgers,
 the cycle count, AI budget counters and last AI decisions. State is now
 mirrored every cycle to a secret GitHub Gist via `state_store.py` (stdlib
 only). On load, local vs gist: whichever has more cycles wins, so a restart

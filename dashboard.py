@@ -142,6 +142,41 @@ def last_ai_decisions_html(st: dict) -> str:
         out += "</table></section>"
     return out
 
+def copycat_html(st: dict) -> str:
+    cc = st.get("copycat") or {}
+    if not cc:
+        return ("<section><h3>Copycat (smart-money accumulation)</h3>"
+                "<p>Rules ledger starting next cycle. Pure rules, no AI: "
+                "several distinct wallets buying size in 20m with small "
+                "sells (GeckoTerminal free pool trades) -> $5 paper entry "
+                "at current price. Not proven-wallet mirroring: no free "
+                "wallet-PnL feed exists (GMGN 403, Birdeye key/paid, "
+                "Solana RPC 429).</p></section>")
+    out = ("<section><h3>Copycat signals (rules, no AI)</h3>"
+           f"<p>{html.escape(str(cc.get('data_source','')))}"
+           f" · last check {html.escape(str(cc.get('last_check_at','')))}</p>")
+    sigs = list(reversed(cc.get("signals") or []))[:8]
+    if not sigs:
+        out += "<p>No accumulation signal yet — holding $100 cash.</p></section>"
+        return out
+    out += ("<table><tr><th>Time</th><th>Token</th><th>Signal</th>"
+            "<th>Evidence</th></tr>")
+    for g in sigs:
+        wallets = ", ".join(html.escape(w[:6]) + "…" for w in g.get("wallets") or [])
+        ev = (f"{g.get('size_buyers')} size buyers ({wallets}) · buy "
+              f"${g.get('buy_volume_usd')} vs sell ${g.get('sell_volume_usd')} "
+              f"in {g.get('window_minutes')}m · their avg "
+              f"${g.get('their_avg_entry_usd')} · our entry "
+              f"${g.get('our_entry_usd')} ({g.get('entry_premium_pct')}% "
+              f"premium, ~{g.get('signal_delay_minutes')}m delay) · "
+              + html.escape("; ".join(g.get("reasons") or [])))
+        out += (f"<tr><td>{html.escape(str(g.get('ts','')))}</td>"
+                f"<td>{html.escape(str(g.get('symbol','')))}</td>"
+                f"<td>{html.escape(str(g.get('signal') or 'skipped'))}"
+                f"{' · ENTERED $5' if g.get('entered') else ''}</td>"
+                f"<td>{ev}</td></tr>")
+    return out + "</table></section>"
+
 def paper_live_html(st: dict | None = None) -> str:
     if st is None:
         try:
@@ -159,7 +194,7 @@ def paper_live_html(st: dict | None = None) -> str:
              f"{html.escape(str(_sw.get('from','')))} -&gt; "
              f"{html.escape(str(_sw.get('to','')))} (less congested free models; "
              f"ledgers carried over).</p>") if _sw else ""
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}<p>AI autonomous Particle-1/INTELLECT-4 (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · Particle-1/INTELLECT-4 AI decides buy/sell/hold + size, no rubric gates · all: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st)
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}<p>AI autonomous Particle-1/INTELLECT-4 (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Astra/Grok rubric (enter &gt;=45, exit &lt;40) · Particle-1/INTELLECT-4 AI decides buy/sell/hold + size, no rubric gates · Copycat smart-money accumulation rules (no AI, GeckoTerminal pool trades, $5 entries) · all five: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st) + copycat_html(st)
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"

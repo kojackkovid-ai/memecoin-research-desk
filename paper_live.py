@@ -3,7 +3,7 @@
 
 Polls watch tokens + DexScreener trending (boosted) Solana tokens, enriches
 snapshots with read-only on-chain mint/freeze authority + top-10 concentration
-(public RPC allowlist in live.py), then trades FOUR separate $100 paper ledgers:
+(public RPC allowlist in live.py), then trades FIVE separate $100 paper ledgers:
   Astra analyst + Grok reviewer: rubric mocks, unchanged
     score >= 45 -> paper-enter (20% of cash) · score < 40 -> paper-exit
   Particle-1 analyst + INTELLECT-4 reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
@@ -15,7 +15,12 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
     hold. No key / AI disabled -> clearly-labeled MOCK fallback on the
     rubric. Keys: env OPENROUTER_API_KEY, then OPENROUTER_API_KEY_2 once
     key1's budget is spent or it returns 429.
-  ALL FOUR, hard safety: take-profit paper-sell at +50% vs entry and
+  Copycat (smart-money accumulation): pure RULES, no AI (John, Dec 30
+    2026). GeckoTerminal free pool trades; several distinct wallets buying
+    size in 20m with small sells -> $5 paper entry at current price,
+    premium vs their average recorded, chase >30% skipped. See copycat.py
+    for the honest data-source limits (no free proven-wallet PnL feed).
+  ALL FIVE, hard safety: take-profit paper-sell at +50% vs entry and
   stop-loss at -30% (config take_profit_pct/stop_loss_pct), checked every
   cycle BEFORE any model decision, and a TP/SL close is never re-bought in
   the same cycle. 0.25% fee + slippage on every fill; realized P&L on close.
@@ -27,7 +32,7 @@ Append-only log: output/paper_live_log.jsonl
 """
 from __future__ import annotations
 import fcntl, json, os, tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
                   ANALYST_MODEL, REVIEWER_MODEL, LEGACY_AI_LEDGER_NAMES,
@@ -35,6 +40,7 @@ from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
                   TAKE_PROFIT_PCT, STOP_LOSS_PCT,
                   AI_DAILY_BUDGET, AI_AUTONOMOUS_INTERVAL_MINUTES)
 import state_store
+import copycat as copycat_mod
 import live as live_mod
 from live import fetch_market_snapshot, load_config, rpc_read, _get_json, validate_public_address
 
@@ -262,7 +268,8 @@ def migrate_ai_model_switch(state: dict) -> dict:
 
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
               fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
-              ai_opener=None, now_dt: datetime | None = None) -> dict:
+              ai_opener=None, now_dt: datetime | None = None,
+              copycat_fetch=None) -> dict:
     cfg = cfg or load_config()
     state = migrate_ai_model_switch(load_state(state_path))
     state.pop("ai_cache", None)  # pre-autonomous verdict cache, obsolete
@@ -291,6 +298,13 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     sl = float(cfg.get("stop_loss_pct", STOP_LOSS_PCT))
     ledgers = {n: ledger_from_dict(d) for n, d in state["ledgers"].items()}
     for a in adapters: ledgers.setdefault(a.name, PaperLedger(a.name))
+    # Copycat fifth ledger: on in production (real state path) or when a
+    # trades fetcher is injected (tests); existing four ledgers untouched.
+    copycat_on = bool(copycat_mod.cfg_get(cfg, "copycat_enabled")) and \
+        (copycat_fetch is not None or state_path == STATE)
+    if copycat_on:
+        ledgers.setdefault(copycat_mod.COPYCAT_NAME,
+                           PaperLedger(copycat_mod.COPYCAT_NAME))
     for led in ledgers.values():  # config wins, so thresholds stay tunable live
         led.take_profit_pct, led.stop_loss_pct = tp, sl
     now_dt = now_dt or datetime.now(timezone.utc)
@@ -318,11 +332,14 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             actions.append({**led.trades[-1], "symbol": symbol})
     # 2) TP/SL safety first, all four models, every cycle
     tp_sl_closed = set()
+    tp_sl_names = [a.name for a in adapters] + \
+        ([copycat_mod.COPYCAT_NAME] if copycat_on else [])
     for mint, (symbol, snap) in valid.items():
-        for a in adapters:
-            led = ledgers[a.name]; before = len(led.trades)
+        for name in tp_sl_names:
+            a_name = name
+            led = ledgers[name]; before = len(led.trades)
             if led.check_take_profit_stop_loss(snap, now):
-                tp_sl_closed.add((a.name, mint)); record(led, symbol, before)
+                tp_sl_closed.add((a_name, mint)); record(led, symbol, before)
     # 3) Astra/Grok: rubric rules, unchanged
     assessments_by_mint: dict[str, dict[str, dict]] = {m: {} for m in valid}
     for mint, (symbol, snap) in valid.items():
@@ -439,6 +456,93 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
         last = _last_ai_decision(a, decisions, items, now)
         if last:  # only a real AI round replaces the displayed reasoning
             last_ai_decisions[a.name] = last
+    # 4b) Copycat: smart-money accumulation rules (no AI, no rubric)
+    if copycat_on:
+        fetch_trades = copycat_fetch or copycat_mod.fetch_pool_trades
+        led = ledgers[copycat_mod.COPYCAT_NAME]
+        cc_state = state.setdefault("copycat", {"signals": []})
+        cc_state["rules"] = {k: copycat_mod.cfg_get(cfg, k)
+                             for k in copycat_mod.DEFAULTS}
+        cc_state["data_source"] = ("GeckoTerminal free keyless pool trades; "
+            "GMGN leaderboard 403, Birdeye wallet PnL needs key/paid, "
+            "Solana public RPC signatures 429 -- accumulation proxy, "
+            "not proven-wallet mirroring unless copycat_wallets configured")
+        # time exit first (TP/SL already ran above)
+        max_hold = timedelta(hours=float(
+            copycat_mod.cfg_get(cfg, "copycat_max_hold_hours")))
+        for mint in list(led.positions):
+            if mint not in valid: continue
+            buys = [t for t in led.trades if t["token"] == mint
+                    and t["action"].startswith("PAPER BUY")]
+            opened = buys[-1]["ts"] if buys else None
+            try:
+                age = now_dt - datetime.fromisoformat(opened)
+            except Exception:
+                age = None
+            if age and age >= max_hold:
+                before = len(led.trades)
+                led.exit(valid[mint][1], now,
+                         f"copycat max hold {max_hold.total_seconds()/3600:g}h")
+                record(led, valid[mint][0], before)
+                tp_sl_closed.add((copycat_mod.COPYCAT_NAME, mint))
+        checked = 0
+        for mint, symbol, snap in items:
+            if checked >= int(copycat_mod.cfg_get(
+                    cfg, "copycat_max_tokens_per_cycle")): break
+            if mint in led.positions: continue
+            if len(led.positions) >= int(copycat_mod.cfg_get(
+                    cfg, "copycat_max_open")): break
+            if snap.liquidity_usd < float(copycat_mod.cfg_get(
+                    cfg, "copycat_min_liquidity_usd")): continue
+            pair = copycat_mod.pair_from_source(snap.source)
+            if not pair: continue
+            checked += 1
+            try:
+                trades = fetch_trades(pair, opener=opener)
+            except Exception as e:
+                errors.append(f"copycat {symbol}: {type(e).__name__}")
+                continue
+            sig = copycat_mod.evaluate_signal(trades, now_dt, cfg,
+                                              snap.price_usd)
+            sig.update({"ts": now, "mint": mint, "symbol": symbol})
+            if not sig["signal"]:
+                if sig["reasons"]:  # near-signal skipped: keep evidence
+                    cc_state["signals"] = (cc_state.get("signals") or [])[-19:] + [sig]
+                continue
+            # guards: safety filters, cooldown, same-cycle TP/SL
+            skip = None
+            if not (snap.mint_authority_revoked and snap.freeze_authority_revoked):
+                skip = "mint/freeze authority not both revoked"
+            elif snap.top10_holder_pct > float(copycat_mod.cfg_get(
+                    cfg, "copycat_max_top10_pct")):
+                skip = f"top10 {snap.top10_holder_pct:.0f}% too concentrated"
+            elif (copycat_mod.COPYCAT_NAME, mint) in tp_sl_closed:
+                skip = "TP/SL/time exit this cycle, no same-cycle re-buy"
+            else:
+                sells = [t for t in led.trades if t["token"] == mint
+                         and "pnl_usd" in t]
+                if sells:
+                    try:
+                        since = now_dt - datetime.fromisoformat(sells[-1]["ts"])
+                        if since < timedelta(hours=float(copycat_mod.cfg_get(
+                                cfg, "copycat_cooldown_hours"))):
+                            skip = "cooldown after last exit on this mint"
+                    except Exception:
+                        pass
+            if skip:
+                sig["signal"] = None; sig["reasons"].append(f"skip: {skip}")
+                cc_state["signals"] = (cc_state.get("signals") or [])[-19:] + [sig]
+                continue
+            before = len(led.trades)
+            entered = led.enter(
+                snap, now,
+                notional_usd=float(copycat_mod.cfg_get(
+                    cfg, "copycat_position_usd")),
+                reason=copycat_mod.signal_reason(sig, symbol))
+            sig["entered"] = bool(entered)
+            cc_state["signals"] = (cc_state.get("signals") or [])[-19:] + [sig]
+            record(led, symbol, before)
+        cc_state["last_check_at"] = now
     # 5) drawdown bookkeeping + rows in watch order
     for led in ledgers.values():
         eq = led.equity(state["last_prices"]); led.peak = max(led.peak, eq)

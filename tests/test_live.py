@@ -96,7 +96,8 @@ class TestNoSigningSurface(unittest.TestCase):
         cfg = json.loads((Path(__file__).parent.parent / "config.example.json").read_text())
         self.assertEqual(set(cfg), {"public_address", "rpc_url", "watch_tokens", "take_profit_pct", "stop_loss_pct",
                           "ai_analyst_model", "ai_reviewer_model", "ai_daily_budget",
-                          "ai_autonomous_interval_minutes"})
+                          "ai_autonomous_interval_minutes", "copycat_enabled", "copycat_wallets",
+                          "copycat_position_usd", "copycat_max_open"})
 
 if __name__ == "__main__":
     unittest.main()
