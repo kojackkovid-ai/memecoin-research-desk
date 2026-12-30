@@ -1,5 +1,5 @@
 """Dec 30, 2026 AI model switch: GLM/Nemotron (429-saturated) ->
-Particle-1/Gemma free models. Ledger rename migration must carry the
+Particle-1/INTELLECT-4 free models. Ledger rename migration must carry the
 flat $100 AI ledgers over, leave Astra/Grok intact, drop old round/
 failure records, and make the next AI round due immediately."""
 import copy
@@ -44,7 +44,7 @@ def legacy_state():
 class TestModelSwitch(unittest.TestCase):
     def test_new_free_models_and_names(self):
         self.assertEqual(ANALYST_MODEL, "particle-ai/particle-1:free")
-        self.assertEqual(REVIEWER_MODEL, "google/gemma-4-26b-a4b-it:free")
+        self.assertEqual(REVIEWER_MODEL, "prime-intellect/intellect-4:free")
         names = [a.name for a in make_adapters()]
         self.assertEqual(names, ["Astra analyst", "Grok reviewer",
                                  ANALYST_NAME, REVIEWER_NAME])
@@ -74,6 +74,27 @@ class TestModelSwitch(unittest.TestCase):
         self.assertEqual(st["last_ai_decisions"], {})
         self.assertEqual(st["ai_last_failures"], {})
 
+    def test_gemma_to_intellect4_preserves_particle_position(self):
+        # Dec 30 pm: Gemma flat $100/0 after a day of 429s; Particle-1
+        # holds a live paper position that must not be touched.
+        st = {"ledgers": {
+                  "Particle-1 analyst": {"model": "Particle-1 analyst",
+                                         "cash": 95.0,
+                                         "positions": {"MINT": {"qty": 3}},
+                                         "trades": []},
+                  "Gemma 4 26B reviewer": {"model": "Gemma 4 26B reviewer",
+                                           "cash": 100.0, "positions": {},
+                                           "trades": []}},
+              "ai_autonomous": {"Gemma 4 26B reviewer": {"last_round_at": "x"}},
+              "ai_last_failures": {"Gemma 4 26B reviewer": {"detail": "429"}}}
+        migrate_ai_model_switch(st)
+        self.assertEqual(set(st["ledgers"]),
+                         {"Particle-1 analyst", REVIEWER_NAME})
+        self.assertEqual(st["ledgers"]["Particle-1 analyst"]["cash"], 95.0)
+        self.assertEqual(st["ledgers"][REVIEWER_NAME]["cash"], 100.0)
+        self.assertEqual(st["ai_autonomous"], {})
+        self.assertEqual(st["ai_last_failures"], {})
+
     def test_migration_idempotent_no_duplicates(self):
         st = migrate_ai_model_switch(legacy_state())
         before = copy.deepcopy(st["ledgers"])
@@ -90,7 +111,7 @@ class TestModelSwitch(unittest.TestCase):
                    "cycles": 90, "last_cycle_at": "2026-12-30T13:26:00+00:00",
                    "persistence": {"configured": True}})
         page = dashboard.paper_live_html(st)
-        self.assertIn("Particle-1/Gemma", page)
+        self.assertIn("Particle-1/INTELLECT-4", page)
         self.assertIn(ANALYST_NAME, page)
         self.assertIn(REVIEWER_NAME, page)
         self.assertIn("AI models switched", page)

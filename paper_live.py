@@ -6,7 +6,7 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 (public RPC allowlist in live.py), then trades FOUR separate $100 paper ledgers:
   Astra analyst + Grok reviewer: rubric mocks, unchanged
     score >= 45 -> paper-enter (20% of cash) · score < 40 -> paper-exit
-  Particle-1 analyst + Gemma 4 26B reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
+  Particle-1 analyst + INTELLECT-4 reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
     Full snapshots + own portfolio in one batched OpenRouter-free call per
     model per decision round; the model decides buy/sell/hold + size with
     reasoning. NO rubric entry/exit gates for these two. Rounds paced by
@@ -236,8 +236,8 @@ def _last_ai_decision_from_state(name: str, record, symbols: dict) -> dict | Non
 
 def migrate_ai_model_switch(state: dict) -> dict:
     """One-time rename of the AI ledgers after the Dec 30, 2026 model
-    switch (GLM/Nemotron -> Particle-1/Gemma, both flat $100/0, $0
-    realized). Carries cash/positions/trades over under the new name,
+    switches (GLM/Nemotron -> Particle-1/Gemma, then Gemma ->
+    INTELLECT-4 Dec 30 after a day of 429 cooldown, flat $100/0). Carries cash/positions/trades over under the new name,
     drops the old models' round/failure records so nothing is mislabeled
     and the next AI round is due immediately (no last_round_at carried),
     and leaves Astra/Grok untouched. Idempotent."""
@@ -255,9 +255,9 @@ def migrate_ai_model_switch(state: dict) -> dict:
     if switched:
         state["ai_model_switch"] = {
             "at": datetime.now(timezone.utc).isoformat(),
-            "from": "GLM 5.3 analyst / Nemotron reviewer (429-saturated free tiers)",
+            "from": "prior AI model(s) (429-saturated free tiers)",
             "to": f"{ANALYST_MODEL} / {REVIEWER_MODEL}",
-            "note": "AI ledgers carried over flat; next AI round due immediately"}
+            "note": "AI ledger(s) carried over; next AI round due immediately"}
     return state
 
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
@@ -335,7 +335,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             elif assessment["decision"] == "paper-exit/watch":
                 led.exit(snap, now, "score dropped")
             record(led, symbol, before)
-    # 4) Particle-1/Gemma: AI-autonomous rounds (or labeled mock fallback)
+    # 4) Particle-1/INTELLECT-4: AI-autonomous rounds (or labeled mock fallback)
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
     last_ai_decisions = state.setdefault("last_ai_decisions", {})

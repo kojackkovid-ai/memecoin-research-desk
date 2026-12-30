@@ -77,8 +77,8 @@ Proposed schedule: every 15 minutes via cron running `python3 paper_live.py`
 Four models, separate $100 virtual ledger each. **Astra analyst** and
 **Grok reviewer** are the original rubric mocks, unchanged (enter >=45 at
 20% of cash, exit <40; ledgers preserved). **Particle-1 analyst**
-(`particle-ai/particle-1:free`) and **Gemma 4 26B reviewer**
-(`google/gemma-4-26b-a4b-it:free`) are **AI-autonomous** (switched
+(`particle-ai/particle-1:free`) and **INTELLECT-4 reviewer**
+(`prime-intellect/intellect-4:free`) are **AI-autonomous** (switched
 Dec 30, 2026 from GLM 5.3/Nemotron, whose free tiers 429'd every round;
 flat $100 ledgers carried over under the new names): each decision
 round, the model gets the full snapshot of every watch token plus its own

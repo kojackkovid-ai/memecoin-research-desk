@@ -132,10 +132,10 @@ class TestFailureSurfacing(unittest.TestCase):
                   "key_slot": "key1", "error_type": "HTTPError",
                   "http_status": 404, "detail": "model not found",
                   "cooldown_until": None}},
-              "ai_autonomous": {"Gemma 4 26B reviewer": {
+              "ai_autonomous": {"INTELLECT-4 reviewer": {
                   "last_round_at": "2026-12-30T13:00:00+00:00",
                   "decisions": {MINT: {
-                      "model_id": "google/gemma-4-26b-a4b-it:free",
+                      "model_id": "prime-intellect/intellect-4:free",
                       "mode": "MOCK fallback (OpenRouter failed: "
                               "ValueError) — holding, no rubric trade",
                       "action": "hold",

@@ -33,7 +33,7 @@ class TestPaperLive(unittest.TestCase):
         e = self.cycle(snap())  # 85 Astra/GLM, 78 Grok/Nemotron -> all 4 enter (AI mock fallback, no key)
         self.assertEqual(len(e["actions"]), 4)
         self.assertEqual({a["model"] for a in e["actions"]},
-                         {"Astra analyst", "Grok reviewer", "Particle-1 analyst", "Gemma 4 26B reviewer"})
+                         {"Astra analyst", "Grok reviewer", "Particle-1 analyst", "INTELLECT-4 reviewer"})
         for act in e["actions"]:
             self.assertIn("PAPER BUY", act["action"]); self.assertGreater(act["fee_usd"], 0)
         e2 = self.cycle(snap(price=1.1))

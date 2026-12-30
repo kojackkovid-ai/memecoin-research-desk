@@ -56,7 +56,7 @@ class TestAIAutonomousAdapter(unittest.TestCase):
         os.environ.pop("OPENROUTER_API_KEY_2", None)  # rotation tests opt in explicitly
     def test_model_ids(self):
         self.assertEqual(ANALYST_MODEL, "particle-ai/particle-1:free")
-        self.assertEqual(REVIEWER_MODEL, "google/gemma-4-26b-a4b-it:free")
+        self.assertEqual(REVIEWER_MODEL, "prime-intellect/intellect-4:free")
     def test_ai_buys_below_rubric_gate_with_own_size(self):
         calls = []
         items = [(MINT, "TEST", low_snap())]  # rubric 15: old gate would block
@@ -87,7 +87,7 @@ class TestAIAutonomousAdapter(unittest.TestCase):
             [(MINT, "TEST", snap())], PORTFOLIO, budget=DailyBudget(40),
             opener=ai_opener(dec, calls))[MINT]     # rubric 78, AI sells anyway
         self.assertEqual(json.loads(calls[0].data)["model"],
-                         "google/gemma-4-26b-a4b-it:free")
+                         "prime-intellect/intellect-4:free")
         self.assertEqual(d["action"], "sell")
         self.assertEqual(d["sell_pct_of_position"], 50)
     def test_one_call_batches_all_tokens(self):
@@ -316,7 +316,7 @@ class TestFourModelCycle(unittest.TestCase):
         e = self.cycle(ai_opener(dec, calls))
         self.assertEqual(len(calls), 2)  # one batched call per AI model
         self.assertEqual(set(e["ledgers"]), {"Astra analyst", "Grok reviewer",
-                                             "Particle-1 analyst", "Gemma 4 26B reviewer"})
+                                             "Particle-1 analyst", "INTELLECT-4 reviewer"})
         by_model = {a["model"]: a for a in e["actions"]}
         self.assertEqual(set(by_model), {"Astra analyst", "Grok reviewer", "Particle-1 analyst"})
         self.assertEqual(by_model["Particle-1 analyst"]["notional_usd"], 10.0)   # AI size
@@ -337,7 +337,7 @@ class TestFourModelCycle(unittest.TestCase):
         self.cycle(ai_opener(dec), s=s, now_dt=t0)
         st = json.loads(self.state.read_text())
         glm = st["last_ai_decisions"]["Particle-1 analyst"]
-        nem = st["last_ai_decisions"]["Gemma 4 26B reviewer"]
+        nem = st["last_ai_decisions"]["INTELLECT-4 reviewer"]
         self.assertEqual(glm["timestamp"], t0.isoformat())
         self.assertEqual(glm["summary"], "buy 1 · sell 0 · hold 0")
         self.assertEqual(glm["decisions"][0]["action"], "buy")
@@ -362,7 +362,7 @@ class TestFourModelCycle(unittest.TestCase):
         self.cycle(ai_opener(buy_decision(reasoning="must not appear")),
                    s=s2, now_dt=t0 + timedelta(minutes=5))
         st = json.loads(self.state.read_text())
-        for name in ("Particle-1 analyst", "Gemma 4 26B reviewer"):
+        for name in ("Particle-1 analyst", "INTELLECT-4 reviewer"):
             rec = st["last_ai_decisions"][name]
             self.assertEqual(rec["timestamp"], t0.isoformat())
             self.assertIn("first real reasoning", rec["decisions"][0]["reasoning"])
@@ -377,11 +377,11 @@ class TestFourModelCycle(unittest.TestCase):
                           "mode": "AI autonomous (particle-ai/particle-1:free via OpenRouter free, key1)",
                           "reasons": ["legacy hold reasoning"],
                           "missing_or_risk": ["holders unknown"]}}},
-                  "Gemma 4 26B reviewer": {
+                  "INTELLECT-4 reviewer": {
                       "last_round_at": "2026-12-27T02:30:00+00:00",
                       "decisions": {MINT: {
                           "model_id": REVIEWER_MODEL, "action": "hold",
-                          "mode": "AI autonomous (google/gemma-4-26b-a4b-it:free via OpenRouter free, key1)",
+                          "mode": "AI autonomous (prime-intellect/intellect-4:free via OpenRouter free, key1)",
                           "reasons": ["legacy nemotron reasoning"],
                           "missing_or_risk": []}}}}}
         page = dashboard.paper_live_html(st)
@@ -391,7 +391,7 @@ class TestFourModelCycle(unittest.TestCase):
     def test_ai_buys_token_rubric_rejects(self):
         e = self.cycle(ai_opener(buy_decision(size=15)), s=low_snap())
         self.assertEqual({a["model"] for a in e["actions"]},
-                         {"Particle-1 analyst", "Gemma 4 26B reviewer"})  # no rubric gate
+                         {"Particle-1 analyst", "INTELLECT-4 reviewer"})  # no rubric gate
         self.assertTrue(all(a["notional_usd"] == 15.0 for a in e["actions"]))
     def test_ai_partial_sell_while_rubric_holds(self):
         self.cycle(ai_opener(buy_decision(size=20)))
@@ -400,7 +400,7 @@ class TestFourModelCycle(unittest.TestCase):
         e = self.cycle(ai_opener(dec), s=snap(price=1.2))  # rubric still 85/78
         sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
         self.assertEqual({a["model"] for a in sells},
-                         {"Particle-1 analyst", "Gemma 4 26B reviewer"})
+                         {"Particle-1 analyst", "INTELLECT-4 reviewer"})
         self.assertTrue(all(a["sell_pct_of_position"] == 50.0 for a in sells))
         st = json.loads(self.state.read_text())
         self.assertIn(MINT, st["ledgers"]["Particle-1 analyst"]["positions"])  # half left
@@ -432,7 +432,7 @@ class TestFourModelCycle(unittest.TestCase):
                         now_dt=t0 + timedelta(minutes=91))
         self.assertEqual(len(calls), 4)             # next round runs
         self.assertEqual({a["model"] for a in e3["actions"]},
-                         {"Particle-1 analyst", "Gemma 4 26B reviewer"})
+                         {"Particle-1 analyst", "INTELLECT-4 reviewer"})
     def test_existing_astra_grok_ledgers_preserved_new_ai_added(self):
         old = {"simulated": True, "cycles": 26, "watch_tokens": [], "last_prices": {},
                "symbols": {}, "ledgers": {
@@ -446,7 +446,7 @@ class TestFourModelCycle(unittest.TestCase):
         st = json.loads(self.state.read_text())
         self.assertEqual(st["ledgers"]["Astra analyst"]["cash"], 40.96 - 8.19)
         self.assertIn("Particle-1 analyst", st["ledgers"])
-        self.assertIn("Gemma 4 26B reviewer", st["ledgers"])
+        self.assertIn("INTELLECT-4 reviewer", st["ledgers"])
         modes = {a["model"]: a["mode"] for a in e["rows"][0]["assessments"]}
         self.assertIn("MOCK fallback (no OPENROUTER_API_KEY", modes["Particle-1 analyst"])
 
