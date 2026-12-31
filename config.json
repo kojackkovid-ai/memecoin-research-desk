@@ -18,5 +18,5 @@
   "copycat_wallets": [],
   "copycat_position_usd": 5,
   "copycat_max_open": 5,
-  "ai_slot_model": "liquid/lfm-3-1.7b:free"
+  "ai_slot_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
 }

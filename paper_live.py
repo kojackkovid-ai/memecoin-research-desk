@@ -6,7 +6,7 @@ snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 (public RPC allowlist in live.py), then trades FIVE separate $100 paper ledgers:
   Grok reviewer: rubric mock, unchanged (score >=45 enter, <40 exit).
     Astra analyst retired Dec 31, 2026 (John), ledger archived.
-  LFM 3 analyst (Astra slot) + Particle-1 analyst + reviewer: AI-AUTONOMOUS
+  Nano Omni analyst (Astra slot) + Particle-1 analyst + reviewer: AI-AUTONOMOUS
     Full snapshots + own portfolio in one batched OpenRouter-free call per
     model per decision round; the model decides buy/sell/hold + size with
     reasoning. NO rubric entry/exit gates for these two. Rounds paced by
@@ -270,7 +270,7 @@ def migrate_ai_model_switch(state: dict) -> dict:
 
 def migrate_astra_to_slot(state: dict) -> dict:
     """Dec 31, 2026 (John): retire Astra rubric mock, replace its slot
-    with LFM 3 AI-autonomous. Astra's full ledger record is ARCHIVED
+    with Nano Omni AI-autonomous. Astra's full ledger record is ARCHIVED
     under state['retired_ledgers'] (never wiped, history preserved);
     LFM starts a FRESH $100 so it is judged on its own decisions, not
     Astra's inherited positions/realized loss. Other ledgers untouched.
@@ -285,7 +285,7 @@ def migrate_astra_to_slot(state: dict) -> dict:
             "from": "Astra analyst (rubric mock)",
             "to": f"{SLOT_NAME} ({SLOT_MODEL}, AI-autonomous)",
             "note": "Astra ledger archived in retired_ledgers; "
-                    "LFM 3 starts fresh $100 for a fair test"}
+                    "Nano Omni starts fresh $100 for a fair test"}
     return state
 
 # --- Reviewer auto-swap on repeat 429 (John, Dec 30 2026 ~4:05 PM ET) ---
@@ -372,10 +372,10 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
               copycat_fetch=None) -> dict:
     cfg = cfg or load_config()
     state = migrate_astra_to_slot(migrate_ai_model_switch(load_state(state_path)))
-    if not state.get("reasoning_cap_fix_v1"):
+    if not state.get("reasoning_cap_fix_v2"):
         # One-time: models whose rounds truncated/failed pre-fix retry
         # on the next cycle instead of waiting out the 30-min cadence.
-        state["reasoning_cap_fix_v1"] = now_dt.isoformat() if now_dt else True
+        state["reasoning_cap_fix_v2"] = now_dt.isoformat() if now_dt else True
         for _n in (SLOT_NAME, ensure_reviewer_fallback(state)[0]):
             (state.get("ai_autonomous") or {}).pop(_n, None)
     state.pop("ai_cache", None)  # pre-autonomous verdict cache, obsolete
@@ -469,7 +469,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             elif assessment["decision"] == "paper-exit/watch":
                 led.exit(snap, now, "score dropped")
             record(led, symbol, before)
-    # 4) LFM 3/Particle-1/reviewer: AI-autonomous rounds (or labeled mock fallback)
+    # 4) Nano Omni/Particle-1/reviewer: AI-autonomous rounds (or labeled mock fallback)
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
     last_ai_decisions = state.setdefault("last_ai_decisions", {})

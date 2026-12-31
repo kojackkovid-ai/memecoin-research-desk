@@ -1,4 +1,4 @@
-"""Dec 31, 2026 (John): Astra retired -> LFM 3 AI slot; Nemotron
+"""Dec 31, 2026 (John): Astra retired -> Nano Omni AI slot; Nemotron
 reasoning-cap fix; Copycat ratio/top10 recalibration."""
 import io, json, sys, unittest
 from datetime import datetime, timezone
@@ -20,7 +20,7 @@ def snap():
 
 class TestSlot(unittest.TestCase):
     def test_free_model_not_in_chain(self):
-        self.assertEqual(SLOT_MODEL, "liquid/lfm-3-1.7b:free")
+        self.assertEqual(SLOT_MODEL, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
         self.assertTrue(is_free_model_id(SLOT_MODEL))
         names = [a.name for a in make_adapters()]
         self.assertEqual(names[0], SLOT_NAME)
@@ -100,7 +100,7 @@ class TestCompactOutput(unittest.TestCase):
         def opener(req, timeout=None):
             sent = json.loads(req.data)
             assert "COMPACT FORMAT" in sent["messages"][0]["content"]
-            assert sent["max_tokens"] == 8000
+            assert sent["max_tokens"] == 12000
             body = {"choices": [{"finish_reason": "stop", "message": {
                 "content": json.dumps({"decisions": [], "holds": [MINT]})}}]}
             return io.BytesIO(json.dumps(body).encode())

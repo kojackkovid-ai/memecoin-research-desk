@@ -44,14 +44,14 @@ OPENROUTER_KEY_ENVS = (("key1", "OPENROUTER_API_KEY", ()),
 ANALYST_MODEL = "particle-ai/particle-1:free"          # Particle-1 (free)
 # Dec 31, 2026 (John): Astra rubric mock retired (worst ledger, churn/
 # re-entry bleed, realized -$13.28) and its slot replaced by a third
-# AI-autonomous free model. LiquidAI LFM3-1.7B:free verified in the
+# AI-autonomous free model. Nemotron 3 Nano Omni 30B reasoning:free verified in the
 # OpenRouter catalog Dec 31, 2026 ($0 prompt/completion, 262k context,
 # structured outputs); not Particle-1/Nemotron, not in the reviewer
 # fallback chain, no GLM/Gemma/INTELLECT congestion history. Fresh $100
 # ledger (Astra record archived in state, not wiped) so the new model
 # is judged on its own decisions, not Astra's 11 inherited positions.
-SLOT_MODEL = "liquid/lfm-3-1.7b:free"                  # Liquid LFM3 (free)
-SLOT_NAME = "LFM 3 analyst"
+SLOT_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"                  # Nemotron Nano Omni (free)
+SLOT_NAME = "Nano Omni analyst"
 REVIEWER_MODEL = "prime-intellect/intellect-4:free"    # INTELLECT-4 (free)
 ANALYST_NAME = "Particle-1 analyst"
 REVIEWER_NAME = "INTELLECT-4 reviewer"
@@ -632,7 +632,7 @@ class OpenRouterAdapter(MockAdapter):
     def _call_autonomous(self, items, portfolio: dict, key: str, opener=None,
                          key_slot: str = "key1") -> dict:
         if self.compact_output:
-            # Small/reasoning models truncated the full format (LFM 3
+            # Small/reasoning models truncated the full format (Nano Omni
             # and Nemotron both finish_reason=length, Dec 31): trim the
             # data and ask only for buy/sell decisions + a holds list.
             payload = {
@@ -780,7 +780,7 @@ class AstraAdapter(MockAdapter):
 class SlotAdapter(OpenRouterAdapter):
     """Astra-slot replacement: AI-autonomous, fresh $100 ledger."""
     name = SLOT_NAME; bias = 0; model_id = SLOT_MODEL
-    role = "slot"; compact_output = True; max_output_tokens = 8000
+    role = "slot"; compact_output = True; max_output_tokens = 12000
 
 class GrokAdapter(MockAdapter):
     """Original mock reviewer, skeptical lens. Ledger preserved."""
@@ -802,7 +802,7 @@ class ReviewerAdapter(OpenRouterAdapter):
 def make_adapters(cfg: dict | None = None,
                   reviewer: tuple[str, str] | None = None) -> list:
     """4 models, separate $100 paper ledger each: Grok rubric mock;
-    LFM 3 (Astra slot, Dec 31 2026) + Particle-1 + reviewer AI-autonomous
+    Nano Omni (Astra slot, Dec 31 2026) + Particle-1 + reviewer AI-autonomous
     (own buy/sell/hold + size reasoning, no rubric gates) when a key is set.
     Only the AI pair can spend the per-key daily AI budget."""
     cfg = cfg or {}

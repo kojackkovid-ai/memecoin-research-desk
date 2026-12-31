@@ -85,7 +85,7 @@ class TestLedgerIntegration(unittest.TestCase):
     def test_fifth_ledger_enters_5_and_others_untouched_shape(self):
         e = self.cycle()
         self.assertEqual(set(e["ledgers"]),
-                         {"LFM 3 analyst", "Grok reviewer", "Particle-1 analyst",
+                         {"Nano Omni analyst", "Grok reviewer", "Particle-1 analyst",
                           "INTELLECT-4 reviewer", copycat.COPYCAT_NAME})
         cc = [a for a in e["actions"] if a["model"] == copycat.COPYCAT_NAME]
         self.assertEqual(len(cc), 1)

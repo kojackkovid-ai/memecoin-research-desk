@@ -183,3 +183,11 @@ empty. Copycat: buy/sell ratio threshold 3.0 -> 1.5 (real signals ran
 0.3-2.1) and the top10 guard no longer blocks on >=99% (unknown data —
 pool accounts included, every live token reads ~100%); authority,
 liquidity, anti-chase and wash guards unchanged. Paper only.
+Update same night: LFM 3 never completed a round (empty content,
+finish_reason=length, even compact output at 8k tokens) and never
+traded, so the slot moved to **Nano Omni analyst**
+(`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, $0 verified),
+renaming the untouched $100. Nemotron Lightning completed its first
+full compact round Dec 31 05:37 UTC. Copycat made its first trade
+Dec 31 05:16 UTC: $5 into three, 11 size buyers, buy/sell ratio 1.77
+(would have been skipped under the old 3.0 threshold).

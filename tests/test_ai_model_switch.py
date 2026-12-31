@@ -46,7 +46,7 @@ class TestModelSwitch(unittest.TestCase):
         self.assertEqual(ANALYST_MODEL, "particle-ai/particle-1:free")
         self.assertEqual(REVIEWER_MODEL, "prime-intellect/intellect-4:free")
         names = [a.name for a in make_adapters()]
-        self.assertEqual(names, ["LFM 3 analyst", "Grok reviewer",
+        self.assertEqual(names, ["Nano Omni analyst", "Grok reviewer",
                                  ANALYST_NAME, REVIEWER_NAME])
         self.assertEqual(dashboard.AI_MODELS, (SLOT_NAME, ANALYST_NAME, REVIEWER_NAME))
 
