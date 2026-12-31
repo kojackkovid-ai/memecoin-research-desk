@@ -276,6 +276,14 @@ def migrate_astra_to_slot(state: dict) -> dict:
     Astra's inherited positions/realized loss. Other ledgers untouched.
     Idempotent."""
     ledgers = state.setdefault("ledgers", {})
+    _lfm = ledgers.get("LFM 3 analyst")
+    if _lfm is not None and SLOT_NAME != "LFM 3 analyst":
+        # LFM 3 never completed a round/traded; archive + remove the
+        # orphan so only the five live ledgers show.
+        state.setdefault("retired_ledgers", {})["LFM 3 analyst"] = _lfm
+        ledgers.pop("LFM 3 analyst")
+        for _k in ("ai_autonomous", "ai_failures"):
+            (state.get(_k) or {}).pop("LFM 3 analyst", None)
     if "Astra analyst" in ledgers and SLOT_NAME not in ledgers:
         retired = state.setdefault("retired_ledgers", {})
         retired["Astra analyst"] = ledgers.pop("Astra analyst")
