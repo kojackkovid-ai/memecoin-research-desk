@@ -55,7 +55,7 @@ class TestSlot(unittest.TestCase):
                                  opener=opener)
         self.assertEqual(sent["model"], SLOT_MODEL)
         self.assertEqual(sent["reasoning"],
-                         {"max_tokens": 512, "exclude": True})
+                         {"max_tokens": 256, "exclude": True})
         self.assertEqual(out[MINT]["action"], "hold")
     def test_empty_content_reasoning_field_salvaged(self):
         def opener(req, timeout=None):
@@ -94,3 +94,16 @@ class TestCopycatRecalibration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestCompactOutput(unittest.TestCase):
+    def test_holds_list_parsed(self):
+        def opener(req, timeout=None):
+            sent = json.loads(req.data)
+            assert "COMPACT FORMAT" in sent["messages"][0]["content"]
+            assert sent["max_tokens"] == 8000
+            body = {"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps({"decisions": [], "holds": [MINT]})}}]}
+            return io.BytesIO(json.dumps(body).encode())
+        out = SlotAdapter()._call_autonomous(
+            [(MINT, "TEST", snap())], {"cash_usd": 100}, "k", opener=opener)
+        self.assertEqual(out[MINT]["action"], "hold")

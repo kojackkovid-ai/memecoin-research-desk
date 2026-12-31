@@ -372,6 +372,12 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
               copycat_fetch=None) -> dict:
     cfg = cfg or load_config()
     state = migrate_astra_to_slot(migrate_ai_model_switch(load_state(state_path)))
+    if not state.get("reasoning_cap_fix_v1"):
+        # One-time: models whose rounds truncated/failed pre-fix retry
+        # on the next cycle instead of waiting out the 30-min cadence.
+        state["reasoning_cap_fix_v1"] = now_dt.isoformat() if now_dt else True
+        for _n in (SLOT_NAME, ensure_reviewer_fallback(state)[0]):
+            (state.get("ai_autonomous") or {}).pop(_n, None)
     state.pop("ai_cache", None)  # pre-autonomous verdict cache, obsolete
     watch = list(dict.fromkeys(list(cfg.get("watch_tokens", [])) + state.get("watch_tokens", [])))
     errors, added = [], []

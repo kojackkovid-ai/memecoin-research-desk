@@ -473,6 +473,8 @@ class OpenRouterAdapter(MockAdapter):
     """
     autonomous = True
     role = "ai"
+    compact_output = False   # buy/sell decisions + holds list (small models)
+    max_output_tokens = 6000
     last_failure: dict | None = None
     def __init__(self, model_id: str | None = None):
         if model_id:
@@ -629,11 +631,34 @@ class OpenRouterAdapter(MockAdapter):
             "daily AI budget exhausted; holding until reset, no rubric fallback trade")
     def _call_autonomous(self, items, portfolio: dict, key: str, opener=None,
                          key_slot: str = "key1") -> dict:
-        payload = {
-            "portfolio": portfolio,
-            "tokens": [{"mint": mint, "symbol": symbol, "snapshot": asdict(snap)}
-                       for mint, symbol, snap in items],
-        }
+        if self.compact_output:
+            # Small/reasoning models truncated the full format (LFM 3
+            # and Nemotron both finish_reason=length, Dec 31): trim the
+            # data and ask only for buy/sell decisions + a holds list.
+            payload = {
+                "cash_usd": portfolio.get("cash_usd"),
+                "equity_usd": portfolio.get("equity_usd"),
+                "realized_pnl_usd": portfolio.get("realized_pnl_usd"),
+                "positions": [{"mint": p["mint"], "symbol": p["symbol"],
+                               "cost_usd": p["cost_usd"],
+                               "unrealized_pct": p["unrealized_pct"]}
+                              for p in portfolio.get("open_positions", [])],
+                "tokens": [{"mint": mint, "symbol": symbol,
+                            "price": snap.price_usd,
+                            "liquidity": round(snap.liquidity_usd),
+                            "vol_1h": round(snap.volume_1h_usd),
+                            "top10_pct": round(snap.top10_holder_pct),
+                            "mint_revoked": snap.mint_authority_revoked,
+                            "freeze_revoked": snap.freeze_authority_revoked}
+                           for mint, symbol, snap in items],
+            }
+        else:
+            payload = {
+                "portfolio": portfolio,
+                "tokens": [{"mint": mint, "symbol": symbol,
+                            "snapshot": asdict(snap)}
+                           for mint, symbol, snap in items],
+            }
         prompt = (
             "You are an autonomous PAPER trader managing a $100 virtual memecoin "
             "portfolio. No real money or orders exist. Reason for yourself: there "
@@ -655,7 +680,11 @@ class OpenRouterAdapter(MockAdapter):
             '"size_pct_of_cash": <number>, "sell_pct_of_position": <number>, '
             '"confidence": <0-100>, "reasoning": "<why, specific to the data>", '
             '"risks": ["<short strings>"]}]}.\n'
-            "Data: " + json.dumps(payload))
+            + ('COMPACT FORMAT OVERRIDE: return ONLY buy/sell entries in '
+               '"decisions" (with reasoning) plus "holds": ["<mint>", ...] '
+               'listing every other token. Do not write hold entries.\n'
+               if self.compact_output else '')
+            + "Data: " + json.dumps(payload))
         # max_tokens/reasoning: cap reasoning TOKENS explicitly (512) +
         # exclude it, so the JSON answer survives. Dec 31, 2026 root
         # cause for Nemotron 3.5 Lightning's empty/truncated rounds:
@@ -665,8 +694,9 @@ class OpenRouterAdapter(MockAdapter):
         # decisions salvaged in its 04:23 UTC round). A reasoning
         # max_tokens cap is honored across providers.
         req = urllib.request.Request(OPENROUTER_URL, data=json.dumps({
-            "model": self.model_id, "temperature": 0.2, "max_tokens": 6000,
-            "reasoning": {"max_tokens": 512, "exclude": True},
+            "model": self.model_id, "temperature": 0.2,
+            "max_tokens": self.max_output_tokens,
+            "reasoning": {"max_tokens": 256, "exclude": True},
             "messages": [{"role": "user", "content": prompt}]}).encode(),
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {key}",
@@ -702,6 +732,16 @@ class OpenRouterAdapter(MockAdapter):
                     f"{choices[0].get('finish_reason')}); reasoning may have "
                     "consumed the token budget")
         raw = _parse_decisions(str(content))
+        if self.compact_output:
+            try:
+                parsed = json.loads(str(content)[str(content).index("{"):
+                                                 str(content).rindex("}") + 1])
+                for mint in parsed.get("holds") or []:
+                    raw.append({"token": mint, "action": "hold",
+                                "reasoning": "AI hold: no trade this round",
+                                "risks": []})
+            except Exception:
+                pass
         by_token = {}
         for d in raw:
             if isinstance(d, dict) and d.get("token") not in by_token:
@@ -740,7 +780,7 @@ class AstraAdapter(MockAdapter):
 class SlotAdapter(OpenRouterAdapter):
     """Astra-slot replacement: AI-autonomous, fresh $100 ledger."""
     name = SLOT_NAME; bias = 0; model_id = SLOT_MODEL
-    role = "slot"
+    role = "slot"; compact_output = True; max_output_tokens = 8000
 
 class GrokAdapter(MockAdapter):
     """Original mock reviewer, skeptical lens. Ledger preserved."""
@@ -753,7 +793,7 @@ class AnalystAdapter(OpenRouterAdapter):
 class ReviewerAdapter(OpenRouterAdapter):
     name = REVIEWER_NAME; bias = -7  # bias only in labeled mock fallback
     model_id = REVIEWER_MODEL
-    role = "reviewer"
+    role = "reviewer"; compact_output = True; max_output_tokens = 12000
     def __init__(self, model_id: str | None = None, name: str | None = None):
         super().__init__(model_id)
         if name:
