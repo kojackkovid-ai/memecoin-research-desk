@@ -4,9 +4,9 @@
 Polls watch tokens + DexScreener trending (boosted) Solana tokens, enriches
 snapshots with read-only on-chain mint/freeze authority + top-10 concentration
 (public RPC allowlist in live.py), then trades FIVE separate $100 paper ledgers:
-  Astra analyst + Grok reviewer: rubric mocks, unchanged
-    score >= 45 -> paper-enter (20% of cash) · score < 40 -> paper-exit
-  Particle-1 analyst + INTELLECT-4 reviewer: AI-AUTONOMOUS (John, Dec 26 2026)
+  Grok reviewer: rubric mock, unchanged (score >=45 enter, <40 exit).
+    Astra analyst retired Dec 31, 2026 (John), ledger archived.
+  LFM 3 analyst (Astra slot) + Particle-1 analyst + reviewer: AI-AUTONOMOUS
     Full snapshots + own portfolio in one batched OpenRouter-free call per
     model per decision round; the model decides buy/sell/hold + size with
     reasoning. NO rubric entry/exit gates for these two. Rounds paced by
@@ -35,7 +35,8 @@ import fcntl, json, os, tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from desk import (Snapshot, PaperLedger, DailyBudget, make_adapters,
-                  ANALYST_MODEL, REVIEWER_MODEL, LEGACY_AI_LEDGER_NAMES,
+                  ANALYST_MODEL, REVIEWER_MODEL, SLOT_MODEL, SLOT_NAME,
+                  LEGACY_AI_LEDGER_NAMES,
                   REVIEWER_FALLBACK_CHAIN, is_free_model_id,
                   openrouter_keys, openrouter_key_warnings,
                   TAKE_PROFIT_PCT, STOP_LOSS_PCT,
@@ -267,6 +268,26 @@ def migrate_ai_model_switch(state: dict) -> dict:
             "note": "AI ledger(s) carried over; next AI round due immediately"}
     return state
 
+def migrate_astra_to_slot(state: dict) -> dict:
+    """Dec 31, 2026 (John): retire Astra rubric mock, replace its slot
+    with LFM 3 AI-autonomous. Astra's full ledger record is ARCHIVED
+    under state['retired_ledgers'] (never wiped, history preserved);
+    LFM starts a FRESH $100 so it is judged on its own decisions, not
+    Astra's inherited positions/realized loss. Other ledgers untouched.
+    Idempotent."""
+    ledgers = state.setdefault("ledgers", {})
+    if "Astra analyst" in ledgers and SLOT_NAME not in ledgers:
+        retired = state.setdefault("retired_ledgers", {})
+        retired["Astra analyst"] = ledgers.pop("Astra analyst")
+        ledgers[SLOT_NAME] = ledger_to_dict(PaperLedger(SLOT_NAME))
+        state["astra_retired"] = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "from": "Astra analyst (rubric mock)",
+            "to": f"{SLOT_NAME} ({SLOT_MODEL}, AI-autonomous)",
+            "note": "Astra ledger archived in retired_ledgers; "
+                    "LFM 3 starts fresh $100 for a fair test"}
+    return state
+
 # --- Reviewer auto-swap on repeat 429 (John, Dec 30 2026 ~4:05 PM ET) ---
 # Trigger rule (prompt, anti-thrash): swap the reviewer model out when a
 # decision round 429s on >=2 DISTINCT keys with no success (proves it is
@@ -350,7 +371,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
               ai_opener=None, now_dt: datetime | None = None,
               copycat_fetch=None) -> dict:
     cfg = cfg or load_config()
-    state = migrate_ai_model_switch(load_state(state_path))
+    state = migrate_astra_to_slot(migrate_ai_model_switch(load_state(state_path)))
     state.pop("ai_cache", None)  # pre-autonomous verdict cache, obsolete
     watch = list(dict.fromkeys(list(cfg.get("watch_tokens", [])) + state.get("watch_tokens", [])))
     errors, added = [], []
@@ -430,7 +451,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             led = ledgers[name]; before = len(led.trades)
             if led.check_take_profit_stop_loss(snap, now):
                 tp_sl_closed.add((a_name, mint)); record(led, symbol, before)
-    # 3) Astra/Grok: rubric rules, unchanged
+    # 3) Grok: rubric rules, unchanged
     assessments_by_mint: dict[str, dict[str, dict]] = {m: {} for m in valid}
     for mint, (symbol, snap) in valid.items():
         for a in rubric_adapters:
@@ -442,7 +463,7 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             elif assessment["decision"] == "paper-exit/watch":
                 led.exit(snap, now, "score dropped")
             record(led, symbol, before)
-    # 4) Particle-1/INTELLECT-4: AI-autonomous rounds (or labeled mock fallback)
+    # 4) LFM 3/Particle-1/reviewer: AI-autonomous rounds (or labeled mock fallback)
     items = [(mint, valid[mint][0], valid[mint][1]) for mint in watch if mint in valid]
     ai_state = state.setdefault("ai_autonomous", {})
     last_ai_decisions = state.setdefault("last_ai_decisions", {})
@@ -643,8 +664,14 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
             skip = None
             if not (snap.mint_authority_revoked and snap.freeze_authority_revoked):
                 skip = "mint/freeze authority not both revoked"
-            elif snap.top10_holder_pct > float(copycat_mod.cfg_get(
-                    cfg, "copycat_max_top10_pct")):
+            elif float(copycat_mod.cfg_get(cfg, "copycat_max_top10_pct")) \
+                    < snap.top10_holder_pct < 99.0:
+                # top10 >=99% = UNKNOWN, not measured concentration:
+                # enrich() counts pool accounts, so live snapshots read
+                # ~100% for every token (Dec 31: a $1,604-vs-$1 signal
+                # was blocked by this alone). Blocking on unknown data
+                # made Copycat unable to ever enter; authority +
+                # liquidity guards still apply.
                 skip = f"top10 {snap.top10_holder_pct:.0f}% too concentrated"
             elif (copycat_mod.COPYCAT_NAME, mint) in tp_sl_closed:
                 skip = "TP/SL/time exit this cycle, no same-cycle re-buy"

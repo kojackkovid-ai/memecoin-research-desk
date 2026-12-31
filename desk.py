@@ -42,6 +42,16 @@ OPENROUTER_KEY_ENVS = (("key1", "OPENROUTER_API_KEY", ()),
 # John swapped it the same day for INTELLECT-4 (prime-intellect, 1M context,
 # structured outputs), $0 prompt/completion in the OpenRouter catalog.
 ANALYST_MODEL = "particle-ai/particle-1:free"          # Particle-1 (free)
+# Dec 31, 2026 (John): Astra rubric mock retired (worst ledger, churn/
+# re-entry bleed, realized -$13.28) and its slot replaced by a third
+# AI-autonomous free model. LiquidAI LFM3-1.7B:free verified in the
+# OpenRouter catalog Dec 31, 2026 ($0 prompt/completion, 262k context,
+# structured outputs); not Particle-1/Nemotron, not in the reviewer
+# fallback chain, no GLM/Gemma/INTELLECT congestion history. Fresh $100
+# ledger (Astra record archived in state, not wiped) so the new model
+# is judged on its own decisions, not Astra's 11 inherited positions.
+SLOT_MODEL = "liquid/lfm-3-1.7b:free"                  # Liquid LFM3 (free)
+SLOT_NAME = "LFM 3 analyst"
 REVIEWER_MODEL = "prime-intellect/intellect-4:free"    # INTELLECT-4 (free)
 ANALYST_NAME = "Particle-1 analyst"
 REVIEWER_NAME = "INTELLECT-4 reviewer"
@@ -638,22 +648,25 @@ class OpenRouterAdapter(MockAdapter):
             "take-profit/stop-loss levels in the portfolio data; paper fills pay "
             "0.25% fee + slippage. For buy: size_pct_of_cash 0-100 (total buys "
             "should not exceed 100% of cash; buying a held token adds to it). "
-            "For sell: sell_pct_of_position 0-100. Keep reasoning under 25 "
-            "words per token and risks to at most 2 short strings, so the "
+            "For sell: sell_pct_of_position 0-100. Keep reasoning under 15 "
+            "words per token and risks to at most 1 short string, so the "
             "full JSON fits. Reply with JSON only: "
             '{"decisions": [{"token": "<mint>", "action": "buy|sell|hold", '
             '"size_pct_of_cash": <number>, "sell_pct_of_position": <number>, '
             '"confidence": <0-100>, "reasoning": "<why, specific to the data>", '
             '"risks": ["<short strings>"]}]}.\n'
             "Data: " + json.dumps(payload))
-        # max_tokens/reasoning: low effort + excluded reasoning + a larger
-        # cap keep the JSON answer itself intact for up to 20 tokens
-        # (mandatory-max-reasoning models could starve it at 2000). Both
-        # current models list "reasoning" in supported_parameters and
-        # neither mandates it.
+        # max_tokens/reasoning: cap reasoning TOKENS explicitly (512) +
+        # exclude it, so the JSON answer survives. Dec 31, 2026 root
+        # cause for Nemotron 3.5 Lightning's empty/truncated rounds:
+        # it does not list "reasoning_effort" in supported_parameters,
+        # so effort:"low" was ignored and unbounded reasoning burned
+        # the 6000-token budget before/within the JSON (only 3 of 17
+        # decisions salvaged in its 04:23 UTC round). A reasoning
+        # max_tokens cap is honored across providers.
         req = urllib.request.Request(OPENROUTER_URL, data=json.dumps({
             "model": self.model_id, "temperature": 0.2, "max_tokens": 6000,
-            "reasoning": {"effort": "low", "exclude": True},
+            "reasoning": {"max_tokens": 512, "exclude": True},
             "messages": [{"role": "user", "content": prompt}]}).encode(),
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {key}",
@@ -675,10 +688,19 @@ class OpenRouterAdapter(MockAdapter):
             content = "".join(str(p.get("text", "")) for p in content
                               if isinstance(p, dict))
         if not content or not str(content).strip():
-            raise OpenRouterCallError(
-                "AI reply had empty content (finish_reason="
-                f"{choices[0].get('finish_reason')}); reasoning may have "
-                "consumed the token budget")
+            # Some providers put the answer in the reasoning field when
+            # content is empty; salvage it if it contains decisions.
+            alt = message.get("reasoning") or ""
+            if isinstance(alt, list):
+                alt = "".join(str(x.get("text", "")) for x in alt
+                              if isinstance(x, dict))
+            if alt and '"decisions"' in str(alt):
+                content = str(alt)
+            else:
+                raise OpenRouterCallError(
+                    "AI reply had empty content (finish_reason="
+                    f"{choices[0].get('finish_reason')}); reasoning may have "
+                    "consumed the token budget")
         raw = _parse_decisions(str(content))
         by_token = {}
         for d in raw:
@@ -711,8 +733,14 @@ class OpenRouterAdapter(MockAdapter):
         return out
 
 class AstraAdapter(MockAdapter):
-    """Original mock analyst. Ledger preserved alongside the AI models."""
+    """Retired Dec 31, 2026 (John). Kept only for rubric unit tests /
+    replay comparisons; no longer trades in paper_live."""
     name = "Astra analyst"; bias = 0
+
+class SlotAdapter(OpenRouterAdapter):
+    """Astra-slot replacement: AI-autonomous, fresh $100 ledger."""
+    name = SLOT_NAME; bias = 0; model_id = SLOT_MODEL
+    role = "slot"
 
 class GrokAdapter(MockAdapter):
     """Original mock reviewer, skeptical lens. Ledger preserved."""
@@ -733,12 +761,13 @@ class ReviewerAdapter(OpenRouterAdapter):
 
 def make_adapters(cfg: dict | None = None,
                   reviewer: tuple[str, str] | None = None) -> list:
-    """4 models, separate $100 paper ledger each (John, Dec 26 2026):
-    Astra + Grok rubric mocks unchanged; Particle-1 + INTELLECT-4 AI-autonomous
+    """4 models, separate $100 paper ledger each: Grok rubric mock;
+    LFM 3 (Astra slot, Dec 31 2026) + Particle-1 + reviewer AI-autonomous
     (own buy/sell/hold + size reasoning, no rubric gates) when a key is set.
     Only the AI pair can spend the per-key daily AI budget."""
     cfg = cfg or {}
-    return [AstraAdapter(), GrokAdapter(),
+    return [SlotAdapter(cfg.get("ai_slot_model") or SLOT_MODEL),
+            GrokAdapter(),
             AnalystAdapter(cfg.get("ai_analyst_model") or ANALYST_MODEL),
             ReviewerAdapter(*( (reviewer[1], reviewer[0]) if reviewer else
                                (cfg.get("ai_reviewer_model") or REVIEWER_MODEL,)))]

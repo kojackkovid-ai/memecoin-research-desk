@@ -5,7 +5,7 @@ failure records, and make the next AI round due immediately."""
 import copy
 import unittest
 
-from desk import (ANALYST_MODEL, REVIEWER_MODEL, ANALYST_NAME,
+from desk import (ANALYST_MODEL, REVIEWER_MODEL, ANALYST_NAME, SLOT_NAME,
                   REVIEWER_NAME, make_adapters)
 from paper_live import migrate_ai_model_switch
 import dashboard
@@ -46,9 +46,9 @@ class TestModelSwitch(unittest.TestCase):
         self.assertEqual(ANALYST_MODEL, "particle-ai/particle-1:free")
         self.assertEqual(REVIEWER_MODEL, "prime-intellect/intellect-4:free")
         names = [a.name for a in make_adapters()]
-        self.assertEqual(names, ["Astra analyst", "Grok reviewer",
+        self.assertEqual(names, ["LFM 3 analyst", "Grok reviewer",
                                  ANALYST_NAME, REVIEWER_NAME])
-        self.assertEqual(dashboard.AI_MODELS, (ANALYST_NAME, REVIEWER_NAME))
+        self.assertEqual(dashboard.AI_MODELS, (SLOT_NAME, ANALYST_NAME, REVIEWER_NAME))
 
     def test_migration_carries_flat_ledgers_and_preserves_rubric(self):
         st = legacy_state()

@@ -35,7 +35,7 @@ DEFAULTS = {
     "copycat_min_buyers": 3,        # distinct wallets buying >= min_wallet_usd
     "copycat_min_wallet_usd": 50,   # per-wallet buy size to count as "size"
     "copycat_min_buy_volume_usd": 300,
-    "copycat_min_buy_sell_ratio": 3.0,
+    "copycat_min_buy_sell_ratio": 1.5,  # was 3.0; Dec 30-31 evidence: real accumulation signals ran 0.3-2.1 (sells = profit-taking in same 20m window), 3.0 never passed
     "copycat_max_buyer_share": 0.6,  # one wallet >60% of buy vol = wash risk, skip
     "copycat_max_entry_premium_pct": 30.0,  # skip chasing
     "copycat_position_usd": 5.0,    # like Particle-1's first buy

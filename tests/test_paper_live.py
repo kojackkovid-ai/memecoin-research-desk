@@ -30,29 +30,29 @@ class TestPaperLive(unittest.TestCase):
             fetch=lambda mint, opener=None: s, enrich_fn=lambda sn, m, r, opener=None: sn,
             trending=trending)
     def test_entry_persists_and_no_double_buy(self):
-        e = self.cycle(snap())  # 85 Astra/GLM, 78 Grok/Nemotron -> all 4 enter (AI mock fallback, no key)
+        e = self.cycle(snap())  # 85 LFM/Particle, 78 Grok/Nemotron -> all 4 enter (AI mock fallback, no key)
         self.assertEqual(len(e["actions"]), 4)
         self.assertEqual({a["model"] for a in e["actions"]},
-                         {"Astra analyst", "Grok reviewer", "Particle-1 analyst", "INTELLECT-4 reviewer"})
+                         {"LFM 3 analyst", "Grok reviewer", "Particle-1 analyst", "INTELLECT-4 reviewer"})
         for act in e["actions"]:
             self.assertIn("PAPER BUY", act["action"]); self.assertGreater(act["fee_usd"], 0)
         e2 = self.cycle(snap(price=1.1))
         self.assertEqual(e2["actions"], [])  # already holding
         st = json.loads(self.state.read_text())
         self.assertEqual(st["cycles"], 2)
-        self.assertIn(MINT, st["ledgers"]["Astra analyst"]["positions"])
+        self.assertIn(MINT, st["ledgers"]["LFM 3 analyst"]["positions"])
     def test_exit_on_score_drop_with_pnl(self):
         self.cycle(snap())
         e = self.cycle(snap(price=1.5, liq=1_000, vol=0, top10=100, mint_rev=False, freeze_rev=False))
         sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
         self.assertEqual(len(sells), 4)
         for s in sells: self.assertIn("pnl_usd", s)
-        self.assertEqual(e["ledgers"]["Astra analyst"]["open_positions"], [])
+        self.assertEqual(e["ledgers"]["LFM 3 analyst"]["open_positions"], [])
     def test_mid_score_50_enters_analysts_only(self):
-        # Astra/GLM 25(liq)+12(mint)+13(freeze)=50 -> enter; Grok/Nemotron 43 -> watch
+        # LFM/Particle 25(liq)+12(mint)+13(freeze)=50 -> enter; Grok/Nemotron 43 -> watch
         e = self.cycle(snap(liq=200_000, vol=100, top10=100))
         self.assertEqual(len(e["actions"]), 2)
-        self.assertEqual({a["model"] for a in e["actions"]}, {"Astra analyst", "Particle-1 analyst"})
+        self.assertEqual({a["model"] for a in e["actions"]}, {"LFM 3 analyst", "Particle-1 analyst"})
         self.assertIn("PAPER BUY", e["actions"][0]["action"])
     def test_low_score_no_entry(self):
         e = self.cycle(snap(liq=60_000, vol=100, top10=100, mint_rev=False, freeze_rev=False))
@@ -82,7 +82,7 @@ class TestPaperLive(unittest.TestCase):
             self.assertEqual(s["return_pct"], 50.0)
             self.assertGreater(s["realized_pnl_usd"], 0)
             self.assertEqual(s["realized_pnl_usd"], s["pnl_usd"])
-        for name in ("Astra analyst", "Grok reviewer"):
+        for name in ("LFM 3 analyst", "Grok reviewer"):
             led = e["ledgers"][name]
             self.assertEqual(led["open_positions"], [])
             self.assertEqual(led["closed_trades"], 1)
@@ -99,8 +99,8 @@ class TestPaperLive(unittest.TestCase):
             self.assertIn("stop-loss", s["exit_reason"])
             self.assertEqual(s["return_pct"], -30.0)
             self.assertLess(s["realized_pnl_usd"], 0)
-        self.assertLess(e["ledgers"]["Astra analyst"]["realized_pnl_usd"], 0)
-        self.assertEqual(e["ledgers"]["Astra analyst"]["losses"], 1)
+        self.assertLess(e["ledgers"]["LFM 3 analyst"]["realized_pnl_usd"], 0)
+        self.assertEqual(e["ledgers"]["LFM 3 analyst"]["losses"], 1)
     def test_tp_sl_configurable(self):
         self.cfg["take_profit_pct"] = 10; self.cfg["stop_loss_pct"] = 5
         self.cycle(snap())
@@ -108,16 +108,16 @@ class TestPaperLive(unittest.TestCase):
         sells = [a for a in e["actions"] if "take-profit" in a.get("exit_reason", "")]
         self.assertEqual(len(sells), 4)
         st = json.loads(self.state.read_text())
-        self.assertEqual(st["ledgers"]["Astra analyst"]["take_profit_pct"], 10)
-        self.assertEqual(st["ledgers"]["Astra analyst"]["stop_loss_pct"], 5)
+        self.assertEqual(st["ledgers"]["LFM 3 analyst"]["take_profit_pct"], 10)
+        self.assertEqual(st["ledgers"]["LFM 3 analyst"]["stop_loss_pct"], 5)
     def test_realized_pnl_sums_across_closes(self):
         self.cycle(snap()); self.cycle(snap(price=1.50))   # TP win
         self.cycle(snap(price=1.50))                        # re-enter next cycle at 1.50
         e = self.cycle(snap(price=1.04))                    # ~-30.7% from 1.50 -> SL loss
-        led = e["ledgers"]["Astra analyst"]
+        led = e["ledgers"]["LFM 3 analyst"]
         self.assertEqual(led["closed_trades"], 2)
         st = json.loads(self.state.read_text())
-        closed = [t for t in st["ledgers"]["Astra analyst"]["trades"] if "pnl_usd" in t]
+        closed = [t for t in st["ledgers"]["LFM 3 analyst"]["trades"] if "pnl_usd" in t]
         self.assertAlmostEqual(led["realized_pnl_usd"],
                                round(sum(t["realized_pnl_usd"] for t in closed), 2))
     def test_no_real_trading_surface(self):

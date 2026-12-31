@@ -169,3 +169,17 @@ no budget — the Dec 28 "96/96 but one key zero uses" case). `TRADER_KEY` is
 accepted as an alias for key3 (rename to `OPENROUTER_API_KEY_3` when
 convenient). Note the dashboard AI counter counts attempts and marks a key
 exhausted (48) on a 429, so it can read higher than OpenRouter's use count.
+
+## Dec 31, 2026: Astra retired, LFM 3 slot, Nemotron + Copycat fixes
+John retired the Astra rubric mock (worst ledger, churn/re-entry bleed).
+Its record is archived in state `retired_ledgers` (not wiped); the slot
+is now **LFM 3 analyst** (`liquid/lfm-3-1.7b:free`, verified $0 in the
+OpenRouter catalog), AI-autonomous like Particle-1, starting a fresh
+$100 for a fair best-fit test. Nemotron 3.5 Lightning's empty/truncated
+rounds: it ignores `reasoning_effort` (not in its supported parameters),
+so reasoning burned the token budget — requests now cap reasoning at
+512 tokens and salvage decisions from the reasoning field if content is
+empty. Copycat: buy/sell ratio threshold 3.0 -> 1.5 (real signals ran
+0.3-2.1) and the top10 guard no longer blocks on >=99% (unknown data —
+pool accounts included, every live token reads ~100%); authority,
+liquidity, anti-chase and wash guards unchanged. Paper only.

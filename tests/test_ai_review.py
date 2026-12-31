@@ -286,10 +286,10 @@ class TestKeyRotation(unittest.TestCase):
             ai_opener=ai_opener(buy_decision(size=10), calls))
         # least-used rotation: GLM on key1, Nemotron on key2
         self.assertEqual(self.auths(calls),
-                         [f"Bearer {FAKE_KEY}", f"Bearer {FAKE_KEY2}"])
+                         [f"Bearer {FAKE_KEY}", f"Bearer {FAKE_KEY2}", f"Bearer {FAKE_KEY}"])  # 3 AI models, least-used rotation
         self.assertEqual(e["ai_budget"]["limit"], 96)
         self.assertEqual((e["ai_budget"]["used_by_key"]["key1"],
-                          e["ai_budget"]["used_by_key"]["key2"]), (1, 1))
+                          e["ai_budget"]["used_by_key"]["key2"]), (2, 1))
         self.assertEqual(e["ai_autonomous"]["key_slots"], ["key1", "key2"])
         for text in (state.read_text(), log.read_text()):
             self.assertNotIn(FAKE_KEY, text); self.assertNotIn(FAKE_KEY2, text)
@@ -314,16 +314,16 @@ class TestFourModelCycle(unittest.TestCase):
             if "particle" in model: return buy_decision(size=10)
             return [{"token": MINT, "action": "hold", "reasoning": "not for me", "risks": []}]
         e = self.cycle(ai_opener(dec, calls))
-        self.assertEqual(len(calls), 2)  # one batched call per AI model
-        self.assertEqual(set(e["ledgers"]), {"Astra analyst", "Grok reviewer",
+        self.assertEqual(len(calls), 3)  # one batched call per AI model
+        self.assertEqual(set(e["ledgers"]), {"LFM 3 analyst", "Grok reviewer",
                                              "Particle-1 analyst", "INTELLECT-4 reviewer"})
         by_model = {a["model"]: a for a in e["actions"]}
-        self.assertEqual(set(by_model), {"Astra analyst", "Grok reviewer", "Particle-1 analyst"})
+        self.assertEqual(set(by_model), {"Grok reviewer", "Particle-1 analyst"})
         self.assertEqual(by_model["Particle-1 analyst"]["notional_usd"], 10.0)   # AI size
-        self.assertEqual(by_model["Astra analyst"]["notional_usd"], 20.0)     # rubric 20%
+        self.assertEqual(by_model["Grok reviewer"]["notional_usd"], 20.0)     # rubric 20%
         self.assertIn("liquid enough", by_model["Particle-1 analyst"]["decision_reason"])
         st = json.loads(self.state.read_text())
-        self.assertEqual(st["ai_budget"]["used"], 2)
+        self.assertEqual(st["ai_budget"]["used"], 3)
         self.assertNotIn(FAKE_KEY, self.state.read_text())
         self.assertNotIn(FAKE_KEY, self.log.read_text())
     def test_last_ai_decisions_persisted_and_rendered(self):
@@ -391,7 +391,7 @@ class TestFourModelCycle(unittest.TestCase):
     def test_ai_buys_token_rubric_rejects(self):
         e = self.cycle(ai_opener(buy_decision(size=15)), s=low_snap())
         self.assertEqual({a["model"] for a in e["actions"]},
-                         {"Particle-1 analyst", "INTELLECT-4 reviewer"})  # no rubric gate
+                         {"LFM 3 analyst", "Particle-1 analyst", "INTELLECT-4 reviewer"})  # no rubric gate
         self.assertTrue(all(a["notional_usd"] == 15.0 for a in e["actions"]))
     def test_ai_partial_sell_while_rubric_holds(self):
         self.cycle(ai_opener(buy_decision(size=20)))
@@ -400,11 +400,11 @@ class TestFourModelCycle(unittest.TestCase):
         e = self.cycle(ai_opener(dec), s=snap(price=1.2))  # rubric still 85/78
         sells = [a for a in e["actions"] if "PAPER SELL" in a["action"]]
         self.assertEqual({a["model"] for a in sells},
-                         {"Particle-1 analyst", "INTELLECT-4 reviewer"})
+                         {"LFM 3 analyst", "Particle-1 analyst", "INTELLECT-4 reviewer"})
         self.assertTrue(all(a["sell_pct_of_position"] == 50.0 for a in sells))
         st = json.loads(self.state.read_text())
         self.assertIn(MINT, st["ledgers"]["Particle-1 analyst"]["positions"])  # half left
-        self.assertIn(MINT, st["ledgers"]["Astra analyst"]["positions"])    # untouched
+        self.assertIn(MINT, st["ledgers"]["Grok reviewer"]["positions"])    # untouched
     def test_tp_safety_overrides_ai_and_no_same_cycle_rebuy(self):
         self.cycle(ai_opener(buy_decision(size=20)))
         e = self.cycle(ai_opener(buy_decision(size=20)), s=snap(price=1.50))  # +50% TP
@@ -418,21 +418,21 @@ class TestFourModelCycle(unittest.TestCase):
         calls = []
         t0 = datetime.now(timezone.utc)
         self.cycle(ai_opener(buy_decision(size=20), calls), now_dt=t0)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         dec = [{"token": MINT, "action": "sell", "sell_pct_of_position": 100,
                 "reasoning": "exit now", "risks": []}]
         e = self.cycle(ai_opener(dec, calls), s=snap(price=1.1),
                        now_dt=t0 + timedelta(minutes=5))
-        self.assertEqual(len(calls), 2)             # no new AI call inside interval
+        self.assertEqual(len(calls), 3)             # no new AI call inside interval
         self.assertEqual(e["actions"], [])          # AI holds; rubric holds too
         modes = {a["model"]: a["mode"] for a in e["rows"][0]["assessments"]}
         self.assertIn("between decision rounds", modes["Particle-1 analyst"])
         s3 = snap(price=1.1); s3.timestamp = (t0 + timedelta(minutes=91)).isoformat()
         e3 = self.cycle(ai_opener(dec, calls), s=s3,
                         now_dt=t0 + timedelta(minutes=91))
-        self.assertEqual(len(calls), 4)             # next round runs
+        self.assertEqual(len(calls), 6)             # next round runs
         self.assertEqual({a["model"] for a in e3["actions"]},
-                         {"Particle-1 analyst", "INTELLECT-4 reviewer"})
+                         {"LFM 3 analyst", "Particle-1 analyst", "INTELLECT-4 reviewer"})
     def test_existing_astra_grok_ledgers_preserved_new_ai_added(self):
         old = {"simulated": True, "cycles": 26, "watch_tokens": [], "last_prices": {},
                "symbols": {}, "ledgers": {
@@ -444,7 +444,9 @@ class TestFourModelCycle(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):  # no key: labeled mock fallback
             e = self.cycle(ai_opener(buy_decision()))
         st = json.loads(self.state.read_text())
-        self.assertEqual(st["ledgers"]["Astra analyst"]["cash"], 40.96 - 8.19)
+        self.assertEqual(st["retired_ledgers"]["Astra analyst"]["cash"], 40.96)  # archived intact
+        self.assertNotIn("Astra analyst", st["ledgers"])
+        self.assertEqual(st["ledgers"]["LFM 3 analyst"]["cash"], 100.0 - 20.0)  # fresh $100, mock buy 20%
         self.assertIn("Particle-1 analyst", st["ledgers"])
         self.assertIn("INTELLECT-4 reviewer", st["ledgers"])
         modes = {a["model"]: a["mode"] for a in e["rows"][0]["assessments"]}

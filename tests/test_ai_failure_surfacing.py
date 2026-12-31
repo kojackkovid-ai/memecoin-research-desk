@@ -116,7 +116,7 @@ class TestFailureSurfacing(unittest.TestCase):
             opener=content_opener(content, calls))
         sent = json.loads(calls[0][0].data)
         self.assertGreaterEqual(sent["max_tokens"], 6000)
-        self.assertEqual(sent["reasoning"], {"effort": "low",
+        self.assertEqual(sent["reasoning"], {"max_tokens": 512,
                                              "exclude": True})
         self.assertGreaterEqual(calls[0][1], 90)
 
