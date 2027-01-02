@@ -18,5 +18,7 @@
   "copycat_wallets": [],
   "copycat_position_usd": 5,
   "copycat_max_open": 5,
-  "ai_slot_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+  "ai_slot_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "nano_shadow_enabled": true,
+  "nano_shadow_cap_pct": 25
 }

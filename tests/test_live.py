@@ -97,7 +97,8 @@ class TestNoSigningSurface(unittest.TestCase):
         self.assertEqual(set(cfg), {"public_address", "rpc_url", "watch_tokens", "take_profit_pct", "stop_loss_pct",
                           "ai_analyst_model", "ai_reviewer_model", "ai_slot_model", "ai_daily_budget",
                           "ai_autonomous_interval_minutes", "copycat_enabled", "copycat_wallets",
-                          "copycat_position_usd", "copycat_max_open"})
+                          "copycat_position_usd", "copycat_max_open",
+                          "nano_shadow_enabled", "nano_shadow_cap_pct"})
 
 if __name__ == "__main__":
     unittest.main()

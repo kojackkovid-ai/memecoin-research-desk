@@ -211,7 +211,15 @@ def paper_live_html(st: dict | None = None) -> str:
              f"{html.escape(str(_sw.get('from','')))} -&gt; "
              f"{html.escape(str(_sw.get('to','')))} (less congested free models; "
              f"ledgers carried over).</p>") if _sw else ""
-    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}{_swap_html}<p>AI autonomous Nano Omni/Particle-1/{html.escape(_rev_short)} (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Grok rubric (enter &gt;=45, exit &lt;40; Astra retired Dec 31, ledger archived, Nano Omni fresh $100 in its slot) · Nano Omni/Particle-1/{html.escape(_rev_short)} AI decides buy/sell/hold + size, no rubric gates · Copycat smart-money accumulation rules (no AI, GeckoTerminal pool trades, $5 entries) · all five: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st) + copycat_html(st)
+    _sh=st.get('nano_shadow') or {}
+    _shadow_html=""
+    if _sh:
+        _shadow_html=(f"<p>Capped shadow: Nano Omni capped shadow mirrors Nano Omni's paper picks with each position capped at "
+                      f"{html.escape(str(_sh.get('cap_pct',25)))}% of shadow equity (started {html.escape(str(_sh.get('started_at',''))[:10])} "
+                      f"at ${html.escape(str(_sh.get('start_equity','')))}); uncapped Nano Omni unchanged. Paper only."
+                      + (f" <strong>SHADOW PAUSED — divergence: {html.escape(str(_sh.get('divergence')))}</strong>" if _sh.get('paused') else "")
+                      + "</p>")
+    out=f"<h2>Live paper trades (real prices, virtual $)</h2><p>{html.escape(_persist)}</p>{_warn}{_switch}{_swap_html}{_shadow_html}<p>AI autonomous Nano Omni/Particle-1/{html.escape(_rev_short)} (OpenRouter free): {_b.get('used',0)}/{_b.get('limit',48)} requests attempted today{(' ('+_keys+')') if _keys else ''} — failed attempts count too, so this can rise with no position taken; see Last AI decisions for the failure reason.</p><p>Cycle {st.get('cycles',0)} · last {html.escape(str(st.get('last_cycle_at','')))} · checks every 5 min · Grok rubric (enter &gt;=45, exit &lt;40; Astra retired Dec 31, ledger archived, Nano Omni fresh $100 in its slot) · Nano Omni/Particle-1/{html.escape(_rev_short)} AI decides buy/sell/hold + size, no rubric gates · Copycat smart-money accumulation rules (no AI, GeckoTerminal pool trades, $5 entries) · all five: take-profit +50%, stop-loss -30%. Page auto-refreshes.</p>" + last_ai_decisions_html(st) + copycat_html(st)
     for name,l in (st.get("ledgers") or {}).items():
         pos=l.get("positions") or {}
         rows="".join(f"<tr><td>{html.escape(str(v.get('symbol',k)))}</td><td>{v.get('qty','')}</td><td>{v.get('entry_price','')}</td></tr>" for k,v in pos.items()) or "<tr><td colspan=3>no open positions</td></tr>"

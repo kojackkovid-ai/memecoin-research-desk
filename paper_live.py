@@ -54,6 +54,11 @@ BOOSTED = ["https://api.dexscreener.com/token-boosts/top/v1",
 MIN_LIQUIDITY = 25_000
 MAX_WATCH = 20
 MAX_TRENDING_CHECK = 20
+# Capped shadow of Nano Omni (John, Jan 2 2027): mirrors Nano Omni's paper
+# picks at capped size beside the unchanged uncapped ledger, so sizing vs
+# picking can be compared. Paper only; no AI calls of its own.
+SHADOW_NAME = "Nano Omni capped shadow (25% cap)"
+SHADOW_CAP_PCT_DEFAULT = 25.0
 
 def enrich(snap: Snapshot, mint: str, rpc_url: str, opener=None) -> Snapshot:
     """Fill authority/top10 from public RPC reads; leave conservative on failure."""
@@ -374,6 +379,129 @@ def perform_reviewer_swap(state: dict, now: str, slots_429,
     return old_name, new_name
 
 
+def ensure_nano_shadow(state: dict, ledgers: dict, cfg: dict, now: str) -> dict | None:
+    """Create the capped shadow ledger once, starting at Nano Omni's paper
+    equity at activation. Existing shadow/meta are never reset. Returns the
+    shadow meta dict, or None when disabled / Nano Omni is absent."""
+    if not cfg.get("nano_shadow_enabled", True):
+        return None
+    nano = ledgers.get(SLOT_NAME)
+    if nano is None:
+        return None
+    meta = state.get("nano_shadow")
+    if SHADOW_NAME not in ledgers:
+        start_eq = round(nano.equity(state.get("last_prices") or {}), 2)
+        ledgers[SHADOW_NAME] = PaperLedger(
+            SHADOW_NAME, start=start_eq,
+            take_profit_pct=nano.take_profit_pct,
+            stop_loss_pct=nano.stop_loss_pct)
+        meta = {"cap_pct": float(cfg.get("nano_shadow_cap_pct",
+                                         SHADOW_CAP_PCT_DEFAULT)),
+                "started_at": now, "start_equity": start_eq,
+                "mirrored_through_trade": len(nano.trades),
+                "paused": False, "divergence": None, "events": []}
+        state["nano_shadow"] = meta
+    elif not isinstance(meta, dict):
+        # Ledger exists but meta lost: resume mirroring from current Nano
+        # trade count rather than replaying history (no double-count).
+        meta = {"cap_pct": float(cfg.get("nano_shadow_cap_pct",
+                                         SHADOW_CAP_PCT_DEFAULT)),
+                "started_at": now,
+                "start_equity": ledgers[SHADOW_NAME].start,
+                "mirrored_through_trade": len(nano.trades),
+                "paused": False, "divergence": None,
+                "events": [{"ts": now, "event": "meta rebuilt; mirroring "
+                            "resumed from current Nano trade count"}]}
+        state["nano_shadow"] = meta
+    return meta
+
+def _shadow_snapshot(mint: str, price: float, valid: dict, now: str) -> Snapshot:
+    if mint in valid:
+        return valid[mint][1]
+    return Snapshot(token=mint, timestamp=now, price_usd=price,
+                    liquidity_usd=100_000.0, volume_1h_usd=0.0, holders=0,
+                    top10_holder_pct=0.0, mint_authority_revoked=True,
+                    freeze_authority_revoked=True, source="shadow-mirror")
+
+def mirror_nano_trades(state: dict, ledgers: dict, valid: dict, now: str,
+                       actions: list) -> None:
+    """Mirror new uncapped Nano Omni paper trades into the capped shadow.
+
+    Buys: same pick, notional = Nano's notional capped so total position
+    cost stays within cap_pct of shadow equity (and within shadow cash).
+    Sells: same fraction of the shadow position. Unexpected divergence
+    (sell with no shadow position not explained by the shadow's own TP/SL,
+    missing price) pauses the shadow and records why instead of silently
+    diverging. Cash/cap-limited skips are recorded as events, not pauses:
+    a capped ledger legitimately cannot fund every uncapped pick."""
+    meta = state.get("nano_shadow")
+    nano, shadow = ledgers.get(SLOT_NAME), ledgers.get(SHADOW_NAME)
+    if not isinstance(meta, dict) or nano is None or shadow is None:
+        return
+    if meta.get("paused"):
+        return
+    start_idx = int(meta.get("mirrored_through_trade") or 0)
+    if start_idx > len(nano.trades):  # history rewritten: do not guess
+        meta["paused"] = True
+        meta["divergence"] = (f"{now}: Nano trade count {len(nano.trades)} "
+                              f"< mirrored index {start_idx}; shadow paused")
+        return
+    cap_pct = float(meta.get("cap_pct") or SHADOW_CAP_PCT_DEFAULT)
+    for trade in nano.trades[start_idx:]:
+        mint = trade.get("token")
+        price = float(trade.get("price_usd") or 0)
+        symbol = (state.get("symbols") or {}).get(mint, str(mint)[:8])
+        if not mint or price <= 0:
+            meta["paused"] = True
+            meta["divergence"] = f"{now}: Nano trade missing token/price; shadow paused"
+            break
+        snap = _shadow_snapshot(mint, price, valid, now)
+        before = len(shadow.trades)
+        if str(trade.get("action", "")).startswith("PAPER BUY"):
+            equity = shadow.equity(state.get("last_prices") or {})
+            cap_room = equity * cap_pct / 100.0 - \
+                (shadow.positions.get(mint) or {}).get("cost", 0.0)
+            notional = min(float(trade.get("notional_usd") or 0),
+                           cap_room, shadow.cash)
+            if notional < 1:
+                meta.setdefault("events", []).append(
+                    {"ts": now, "event": f"skip buy {symbol}: cap/cash room "
+                     f"${max(notional, 0):.2f} < $1 (capped sizing)"})
+            elif not shadow.enter(snap, now, notional_usd=notional,
+                                  allow_add=True,
+                                  reason=f"capped shadow mirror of Nano Omni "
+                                         f"buy (cap {cap_pct:g}% of equity)"):
+                meta.setdefault("events", []).append(
+                    {"ts": now, "event": f"skip buy {symbol}: shadow fill "
+                     "guard rejected capped notional"})
+        elif str(trade.get("action", "")).startswith("PAPER SELL"):
+            fraction = float(trade.get("sell_pct_of_position") or 100.0) / 100.0
+            if mint in shadow.positions:
+                shadow.exit(snap, now, "capped shadow mirror of Nano Omni sell",
+                            fraction=fraction)
+            elif any(t.get("token") == mint and "pnl_usd" in t and
+                     ("take-profit" in str(t.get("exit_reason", "")) or
+                      "stop-loss" in str(t.get("exit_reason", "")))
+                     for t in shadow.trades):
+                meta.setdefault("events", []).append(
+                    {"ts": now, "event": f"sell {symbol}: shadow already "
+                     "exited via its own TP/SL; no mirror needed"})
+            elif any(e.get("event", "").startswith(f"skip buy {symbol}")
+                     for e in meta.get("events") or []):
+                meta.setdefault("events", []).append(
+                    {"ts": now, "event": f"sell {symbol}: shadow never "
+                     "entered (cap/cash skip); nothing to mirror"})
+            else:
+                meta["paused"] = True
+                meta["divergence"] = (f"{now}: Nano sold {symbol} but shadow "
+                                      "holds no position; shadow paused")
+                break
+        if len(shadow.trades) > before:
+            actions.append({**shadow.trades[-1], "symbol": symbol})
+        meta["mirrored_through_trade"] = \
+            int(meta.get("mirrored_through_trade") or 0) + 1
+    meta["events"] = (meta.get("events") or [])[-50:]
+
 def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = LOG,
               fetch=fetch_market_snapshot, enrich_fn=enrich, trending=trending_mints,
               ai_opener=None, now_dt: datetime | None = None,
@@ -434,6 +562,13 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     for led in ledgers.values():  # config wins, so thresholds stay tunable live
         led.take_profit_pct, led.stop_loss_pct = tp, sl
     now = now_dt.isoformat()
+    # Capped Nano Omni shadow: production (real state path) or explicit cfg.
+    shadow_on = bool(cfg.get("nano_shadow_enabled", state_path == STATE))
+    if shadow_on:
+        ensure_nano_shadow(state, ledgers, cfg, now)
+        if SHADOW_NAME in ledgers:
+            ledgers[SHADOW_NAME].take_profit_pct = tp
+            ledgers[SHADOW_NAME].stop_loss_pct = sl
     # 1) collect valid snapshots
     valid: dict[str, tuple[str, Snapshot]] = {}
     rejected: dict[str, dict] = {}
@@ -458,7 +593,8 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
     # 2) TP/SL safety first, all four models, every cycle
     tp_sl_closed = set()
     tp_sl_names = [a.name for a in adapters] + \
-        ([copycat_mod.COPYCAT_NAME] if copycat_on else [])
+        ([copycat_mod.COPYCAT_NAME] if copycat_on else []) + \
+        ([SHADOW_NAME] if shadow_on and SHADOW_NAME in ledgers else [])
     for mint, (symbol, snap) in valid.items():
         for name in tp_sl_names:
             a_name = name
@@ -621,6 +757,9 @@ def run_cycle(cfg=None, opener=None, state_path: Path = STATE, log_path: Path = 
         last = _last_ai_decision(a, decisions, items, now)
         if last:  # only a real AI round replaces the displayed reasoning
             last_ai_decisions[a.name] = last
+    # 4a) Mirror Nano Omni's new paper trades into the capped shadow.
+    if shadow_on:
+        mirror_nano_trades(state, ledgers, valid, now, actions)
     # 4b) Copycat: smart-money accumulation rules (no AI, no rubric)
     if copycat_on:
         fetch_trades = copycat_fetch or copycat_mod.fetch_pool_trades
